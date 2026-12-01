@@ -31,6 +31,21 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
         this.strategy = strategy;
     }
 
+    /** Resolving for a fetch: a plugin with no version is refused before anything is resolved. */
+    @Override
+    public void afterProjectsRead(MavenSession session) throws MavenExecutionException {
+        if (!MojoIoConfig.from(session).resolve()) {
+            return;
+        }
+        for (MavenProject project : session.getProjects()) {
+            try {
+                Resolution.versioned(project);
+            } catch (Resolution.Refused e) {
+                throw new MavenExecutionException(e.getMessage(), project.getFile());
+            }
+        }
+    }
+
     @Override
     public void afterSessionEnd(MavenSession session) throws MavenExecutionException {
         StateFiles.reset();
@@ -43,7 +58,7 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
             return;
         }
         if (config.graphOutput() != null) {
-            graph.write(session, config.graphOutput(), config.granularity());
+            graph.write(session, config.graphOutputs(), config.granularity());
             return;
         }
         // A build system runs one task per invocation and caches what it leaves behind. If the build

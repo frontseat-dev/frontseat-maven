@@ -43,18 +43,21 @@ public class TaskGraphCollector {
     private final DescriptorRegistry registry;
     private final RuntimeInformation runtime;
     private final DependencyResolution dependencies;
+    private final Resolution resolution;
     private final Map<MavenSession, Map<String, Object>> graphs = new java.util.WeakHashMap<>();
     private final Map<MavenSession, LifecycleModel> models = new java.util.WeakHashMap<>();
 
     @Inject
     public TaskGraphCollector(DescriptorRegistry registry, RuntimeInformation runtime,
-                              DependencyResolution dependencies) {
+                              DependencyResolution dependencies, Resolution resolution) {
+        this.resolution = resolution;
         this.registry = registry;
         this.runtime = runtime;
         this.dependencies = dependencies;
     }
 
-    synchronized void add(MavenSession session, MavenProject project, List<MojoExecution> executions) {
+    synchronized void add(MavenSession session, MavenProject project, List<MojoExecution> executions)
+            throws org.apache.maven.lifecycle.LifecycleExecutionException {
         Map<String, Object> graph = graphs.computeIfAbsent(session, s -> newGraph(s));
         LifecycleModel model = models.computeIfAbsent(session, LifecycleModel::load);
         PathNormalizer normalizer = MojoIoExecutionStrategy.normalizer(session, project);
@@ -66,6 +69,8 @@ public class TaskGraphCollector {
         String rel = root.relativize(project.getBasedir().toPath().toAbsolutePath().normalize()).toString().replace('\\', '/');
         p.put("path", rel);
         p.put("packaging", project.getPackaging());
+        // Where the project's build writes: what a build system keeps of a task, beside its outputs.
+        p.put("buildDirectory", path(normalizer, Path.of(project.getBuild().getDirectory())));
         List<String> dependsOn = new ArrayList<>();
         for (MavenProject upstream : session.getProjectDependencyGraph().getUpstreamProjects(project, false)) {
             dependsOn.add(upstream.getGroupId() + ":" + upstream.getArtifactId());
@@ -124,8 +129,21 @@ public class TaskGraphCollector {
             }
         }
         List<Object> list = new ArrayList<>();
+        // Whether a mojo before this one may set a property when the build runs: one nobody declares.
+        boolean undeclaredBefore = false;
+        Map<MojoExecution, java.util.function.Function<String, Object>> evaluators = new java.util.HashMap<>();
         for (MojoExecution m : executions) {
             Map<String, Object> e = execution(session, project, m, normalizer);
+            ExecutionContext context = new ExecutionContext(session, project, m, normalizer, true);
+            e.put("skip", skip(context, undeclaredBefore));
+            evaluators.put(m, expression -> {
+                try {
+                    return context.evaluateExpression(expression);
+                } catch (NotCacheableException ex) {
+                    throw new IllegalStateException(ex.getMessage(), ex);
+                }
+            });
+            undeclaredBefore |= e.get("declaredBy") == null;
             String phase = m.getLifecyclePhase();
             String base = phase == null ? null : hookBase(hookForm(model, phase));
             e.put("canonicalPhase", phase == null ? null : canonicalPhase(model, phase));
@@ -135,10 +153,56 @@ public class TaskGraphCollector {
             list.add(e);
         }
         p.put("executions", list);
+        if (MojoIoConfig.from(session).resolve()) {
+            try {
+                p.put("resolved", resolution.resolve(session, project, executions, reactor, evaluators));
+            } catch (RuntimeException ex) {
+                throw new org.apache.maven.lifecycle.LifecycleExecutionException(ex.getMessage(), ex);
+            }
+        }
         @SuppressWarnings("unchecked")
         List<Object> projects = (List<Object>) graph.get("projects");
         projects.add(p);
         LOG.info("[mojo-io] GRAPH {}: {} execution(s) described, none run", project.getArtifactId(), list.size());
+    }
+
+    /** The parameters a mojo is skipped by: Maven's plugins name their switch so. */
+    private static final Set<String> SKIPS = Set.of("skip", "skipTests", "skipExec", "skipMain");
+
+    /**
+     * Whether the execution is skipped: true where one of its switches ({@link #SKIPS}, a boolean) is
+     * true as the build is configured, false where none is, and {@code null} where a switch reads a
+     * property and a mojo before it, which nobody declared, may set that property when the build runs.
+     */
+    static Boolean skip(ExecutionContext context, boolean undeclaredBefore) {
+        org.apache.maven.plugin.descriptor.MojoDescriptor descriptor = context.execution().getMojoDescriptor();
+        if (descriptor == null || descriptor.getParameters() == null) {
+            return null;
+        }
+        boolean unknown = false;
+        for (org.apache.maven.plugin.descriptor.Parameter parameter : descriptor.getParameters()) {
+            if (!SKIPS.contains(parameter.getName())
+                    || !("boolean".equals(parameter.getType()) || "java.lang.Boolean".equals(parameter.getType()))) {
+                continue;
+            }
+            org.codehaus.plexus.util.xml.Xpp3Dom node = context.parameterNode(parameter.getName());
+            if (node == null) {
+                continue;
+            }
+            String written = String.valueOf(node.getValue()) + String.valueOf(node.getAttribute("default-value"));
+            if (written.contains("${") && undeclaredBefore) {
+                unknown = true;
+                continue;
+            }
+            try {
+                if (Boolean.parseBoolean(String.valueOf(context.evaluateLeaf(node)).trim())) {
+                    return true;
+                }
+            } catch (NotCacheableException e) {
+                unknown = true;
+            }
+        }
+        return unknown ? null : false;
     }
 
     /** Reactor projects other than {@code project} named by coordinates in its build plugins' configuration. */
@@ -329,7 +393,7 @@ public class TaskGraphCollector {
         return g;
     }
 
-    synchronized void write(MavenSession session, Path file, MojoIoConfig.Granularity granularity) {
+    synchronized void write(MavenSession session, List<Path> files, MojoIoConfig.Granularity granularity) {
         Map<String, Object> graph = graphs.remove(session);
         if (graph == null) {
             graph = newGraph(session);
@@ -338,13 +402,16 @@ public class TaskGraphCollector {
         graph.put("lifecycle", lifecycle(model));
         graph.put("granularity", granularity.name().toLowerCase(java.util.Locale.ROOT));
         addTasks(graph, model, granularity);
-        try {
-            Files.createDirectories(file.getParent());
-            Files.writeString(file, Json.write(graph), StandardCharsets.UTF_8);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
+        String written = Json.write(graph);
+        for (Path file : files) {
+            try {
+                Files.createDirectories(file.getParent());
+                Files.writeString(file, written, StandardCharsets.UTF_8);
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+            LOG.info("[mojo-io] GRAPH written to {}", file);
         }
-        LOG.info("[mojo-io] GRAPH written to {}", file);
     }
 
     private static Map<String, Object> lifecycle(LifecycleModel model) {

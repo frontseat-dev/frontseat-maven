@@ -1,0 +1,149 @@
+package dev.frontseat.mojoio.it;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.HexFormat;
+import org.junit.jupiter.api.Test;
+
+/**
+ * What a build system that runs Maven where nothing can be downloaded is told by the graph: where each
+ * project's graph is wanted, whether a test execution is skipped, and every artifact the build resolves,
+ * with where it came from and its checksum, so that one online run fetches all an offline build reads.
+ */
+class EvaluationIT {
+
+    private static final String PROJECT = "frontseat-evaluation";
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    /** The same graph is written to every file named, so each project of a reactor can be given one. */
+    @Test
+    void theGraphIsWrittenToEachFileNamed() throws Exception {
+        MavenBuild build = MavenBuild.checkout(PROJECT, "graph-files", "a", MavenBuild.cacheDir("graph-files"));
+        build.run("verify", "-Dmojoio.graph.output=graph.json,lib/graph.json,app/graph.json");
+        String root = Files.readString(build.dir().resolve("graph.json"));
+        assertEquals(root, Files.readString(build.dir().resolve("lib/graph.json")));
+        assertEquals(root, Files.readString(build.dir().resolve("app/graph.json")));
+        JsonNode app = project(JSON.readTree(root), "com.example.evaluation:app");
+        assertEquals("{projectRoot}/target", app.get("buildDirectory").asText());
+    }
+
+    /**
+     * A test execution says whether it is skipped: by a property its POM sets, it is; with nothing set,
+     * it is not; where a mojo before it may set the property when the build runs, nobody can say.
+     */
+    @Test
+    void aTestExecutionSaysWhetherItIsSkipped() throws Exception {
+        MavenBuild build = MavenBuild.checkout(PROJECT, "skip", "a", MavenBuild.cacheDir("skip"));
+        build.run("verify", "-Dmojoio.graph.output=graph.json");
+        JsonNode graph = JSON.readTree(build.dir().resolve("graph.json").toFile());
+        assertEquals("true", surefire(graph, "skipped").get("skip").asText());
+        assertEquals("false", surefire(graph, "lib").get("skip").asText());
+        assertTrue(surefire(graph, "skipped-at-runtime").get("skip").isNull(),
+                "a property read from a file by an earlier mojo decides it");
+        // As Maven decides it when the build runs.
+        MavenBuild.Result run = build.run("verify", "-Dmojoio.cache.enabled=false");
+        assertTrue(run.log().contains("Tests are skipped."), run.log());
+    }
+
+    /**
+     * Resolving online writes every artifact each project's build resolves, with the repository it came
+     * from and its sha256, and leaves in the local repository all that an offline build then reads: the
+     * test provider surefire resolves only when tests run among it. The control: the graph alone, which
+     * resolves nothing, leaves too little for the same offline build.
+     */
+    @Test
+    void whatTheBuildResolvesIsWrittenAndFetchedForAnOfflineBuild() throws Exception {
+        MavenBuild online = MavenBuild.checkout(PROJECT, "resolve", "online", MavenBuild.cacheDir("resolve"));
+        Path fetched = online.dir().resolveSibling("fetched");
+        MavenBuild.deleteTree(fetched);
+        online.run("verify", "-Dmojoio.resolve=true", "-Dmojoio.graph.output=graph.json",
+                "-Dmaven.repo.local=" + fetched);
+        JsonNode lib = project(JSON.readTree(online.dir().resolve("graph.json").toFile()), "com.example.evaluation:lib");
+        JsonNode api = resolved(lib, "org.junit.jupiter:junit-jupiter-api:jar:5.11.4");
+        assertEquals("central", api.get("repository").get("id").asText());
+        assertEquals("https://repo.maven.apache.org/maven2", api.get("repository").get("url").asText());
+        Path jar = fetched.resolve(api.get("path").asText());
+        assertEquals(sha256(jar), api.get("sha256").asText());
+        assertEquals("test", api.get("scope").asText());
+        JsonNode compiler = resolved(lib, "org.apache.maven.plugins:maven-compiler-plugin:jar:3.13.0");
+        assertEquals("plugin", compiler.get("for").asText());
+
+        MavenBuild offline = MavenBuild.checkout(PROJECT, "resolve", "offline", MavenBuild.cacheDir("resolve-offline"));
+        Path own = offline.dir().resolveSibling("offline-repository");
+        MavenBuild.deleteTree(own);
+        MavenBuild.Result built = offline.run("-o", "verify", "-Dmojoio.cache.enabled=false",
+                "-Dmaven.repo.local=" + own, "-Dmaven.repo.local.tail=" + fetched);
+        assertTrue(built.log().contains("Tests run: 1, Failures: 0"), built.log());
+
+        MavenBuild dry = MavenBuild.checkout(PROJECT, "resolve", "dry", MavenBuild.cacheDir("resolve-dry"));
+        Path described = dry.dir().resolveSibling("described");
+        MavenBuild.deleteTree(described);
+        dry.run("verify", "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + described);
+        MavenBuild control = MavenBuild.checkout(PROJECT, "resolve", "control", MavenBuild.cacheDir("resolve-control"));
+        Path controlOwn = control.dir().resolveSibling("control-repository");
+        MavenBuild.deleteTree(controlOwn);
+        MavenBuild.Result failed = control.runAllowingFailure("-o", "verify", "-Dmojoio.cache.enabled=false",
+                "-Dmaven.repo.local=" + controlOwn, "-Dmaven.repo.local.tail=" + described);
+        assertNotEquals(0, failed.exitCode(), failed.log());
+    }
+
+    /** A version that floats is refused by name when resolving, before anything is fetched for it. */
+    @Test
+    void aVersionThatFloatsIsRefusedByName() {
+        refused("refused-range", "floating-version");
+        refused("refused-latest", "floating-version");
+        refused("refused-snapshot", "snapshot");
+        refused("refused-unversioned-plugin", "unversioned-plugin");
+        // The control: the same artifacts at exact versions are resolved.
+        MavenBuild exact = MavenBuild.checkout("exact-versions", "refused", "exact", MavenBuild.cacheDir("refused"));
+        MavenBuild.Result result = exact.run("verify", "-Dmojoio.resolve=true", "-Dmojoio.graph.output=graph.json");
+        assertFalse(result.log().contains("[mojo-io] REFUSED"), result.log());
+    }
+
+    private static void refused(String project, String reason) {
+        MavenBuild build = MavenBuild.checkout(project, "refused", project, MavenBuild.cacheDir("refused"));
+        MavenBuild.Result result = build.runAllowingFailure("verify", "-Dmojoio.resolve=true",
+                "-Dmojoio.graph.output=graph.json");
+        assertNotEquals(0, result.exitCode(), result.log());
+        assertTrue(result.log().contains("[mojo-io] REFUSED " + reason + ":"), project + "\n" + result.log());
+    }
+
+    private static JsonNode project(JsonNode graph, String id) {
+        for (JsonNode p : graph.get("projects")) {
+            if (p.get("id").asText().equals(id)) {
+                return p;
+            }
+        }
+        throw new AssertionError("no project " + id + " in " + graph);
+    }
+
+    private static JsonNode surefire(JsonNode graph, String artifactId) {
+        for (JsonNode e : project(graph, "com.example.evaluation:" + artifactId).get("executions")) {
+            if (e.get("plugin").asText().equals("org.apache.maven.plugins:maven-surefire-plugin")) {
+                return e;
+            }
+        }
+        throw new AssertionError("no surefire execution in " + artifactId);
+    }
+
+    private static JsonNode resolved(JsonNode project, String coordinate) {
+        for (JsonNode r : project.get("resolved")) {
+            if (r.get("coordinate").asText().equals(coordinate)) {
+                return r;
+            }
+        }
+        throw new AssertionError("nothing resolved as " + coordinate + " in " + project.get("resolved"));
+    }
+
+    private static String sha256(Path file) throws Exception {
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file)));
+    }
+}

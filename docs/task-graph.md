@@ -14,6 +14,32 @@ This is a **dry run**: every mojo execution of the requested goals is described,
 Dependencies are not resolved either, so the export is fast and works on a fresh checkout. Ask for
 the goals you want described; `verify` covers the default lifecycle up to packaging and tests.
 
+Name several files, comma-separated (`-Dmojoio.graph.output=graph.json,app/graph.json`), and each is
+written the same graph: a build system that gives each project of a reactor a file of its own names
+them all.
+
+### Resolving for a build that cannot download
+
+```bash
+mvn verify -Dmojoio.resolve=true -Dmojoio.graph.output=target/graph.json -Dmaven.repo.local=fetched
+```
+
+With `mojoio.resolve`, the dry run also resolves every artifact the build reads, and lists each in its
+project's `resolved`: the project's dependencies (every scope), each mojo's plugin with its
+dependencies, the test providers surefire and failsafe pick when tests run (resolved from surefire's
+own rules, 3.0.0 to 3.5.4; a provider it might pick is resolved too) and the compiler's annotation
+processor path. Run where the network is reached, it leaves in the local repository all that an
+offline build of the same POMs reads (`mvn -o -Dmaven.repo.local.tail=fetched …`). It refuses by name,
+before anything is fetched for them, what no fetch can hold:
+
+| Reason | What |
+|---|---|
+| `floating-version` | A version range, `LATEST` or `RELEASE`, in a dependency, its dependencies or a plugin's. |
+| `snapshot` | A SNAPSHOT from outside the reactor. |
+| `unversioned-plugin` | A plugin, or an annotation processor, the project names with no version. |
+
+Each is printed as `[mojo-io] REFUSED <reason>: …`.
+
 ## Content
 
 ```jsonc
@@ -25,6 +51,7 @@ the goals you want described; `verify` covers the default lifecycle up to packag
     "id": "com.example:app", "version": "1.0", "path": "app", "packaging": "jar",
     "dependsOn": ["com.example:parent", "com.example:lib-core"],   // reactor edges
     "poms": ["{projectRoot}/pom.xml", "{workspaceRoot}/pom.xml"],   // pom and in-workspace ancestors
+    "buildDirectory": "{projectRoot}/target",  // where the project's build writes
     "loadFiles": [],                       // files build extensions read while the project loads (see below)
     "configurationReferences": [],         // reactor projects named in plugin configuration
     "reactorReferences": [],               // every reactor project a task needs: add them to -pl
@@ -40,12 +67,21 @@ the goals you want described; `verify` covers the default lifecycle up to packag
       "declaredBy": "built-in",            // or "plugin …", "project .mvn/plugin-io/x.xml", or null
       "stamping": "carry",                 // "exact": the version is an input; "carry": only copied (docs/versioning.md)
       "cacheable": true, "reason": null,
+      "skip": false,                       // true: a switch (skip, skipTests, …) skips it as configured;
+                                           // null: a mojo nobody declares runs before it and may set one
       "inputs": [
         { "name": "compileSourceRoots", "kind": "files", "paths": ["{projectRoot}/src/main/java"], "includes": [], "excludes": [] },
         { "name": "compilePath", "kind": "classpath", "scope": "compile" }
       ],
       "outputs": [ { "name": "outputDirectory", "path": "{projectRoot}/target/classes", "includes": ["**/*.class"], "excludes": [] } ],
       "stateFile": "{projectRoot}/target/mojo-io/state/maven-compiler-plugin-compile-default-compile.state"
+    }],
+    "resolved": [{                         // with mojoio.resolve only
+      "coordinate": "org.junit.jupiter:junit-jupiter-api:jar:5.11.4",
+      "for": "dependency",                 // or "plugin", "test-provider", "annotation-processor"
+      "scope": "test", "via": "org.junit.jupiter:junit-jupiter-api",
+      "repository": { "id": "central", "url": "https://repo.maven.apache.org/maven2" },
+      "sha256": "…", "path": "org/junit/jupiter/junit-jupiter-api/5.11.4/junit-jupiter-api-5.11.4.jar"
     }]
   }]
 }
