@@ -281,3 +281,7 @@ of your `settings.xml`, so a project that uses a published version needs:
 The ITs copy `mojo-io-it/src/it/projects/<name>` to `mojo-io-it/target/it/<test>/<checkout>/`
 and keep every forked build's log there (`build-*.log`, which starts with the Maven version).
 Requires JDK 17+. Plain `mvn verify` also works if you'd rather not use mise.
+
+## Licence
+
+Apache-2.0: see [LICENSE](LICENSE).
