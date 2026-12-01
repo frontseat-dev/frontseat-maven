@@ -107,3 +107,19 @@ jobs:
               tag -a "v${VERSION}" "${GITHUB_SHA}" -m "mojo-io ${VERSION}"
             git push origin "refs/tags/v${VERSION}"
           fi
+      # The extension's jars as one archive, built reproducibly (project.build.outputTimestamp) by
+      # mojo-io-dist: what a build system that runs Maven where nothing is downloaded fetches by its URL
+      # and sha256, from the release of the tag.
+      - name: Release v${{ steps.version.outputs.version }} with its archive
+        if: ${{ !endsWith(steps.version.outputs.version, '-SNAPSHOT') }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          archive="mojo-io-dist/target/mojo-io-${VERSION}.tar.gz"
+          if gh release view "v${VERSION}" >/dev/null 2>&1; then
+            echo "v${VERSION} is already released"
+          else
+            gh release create "v${VERSION}" "$archive" --verify-tag --title "mojo-io ${VERSION}" \
+              --notes "sha256 $(sha256sum "$archive" | cut -d' ' -f1)"
+          fi

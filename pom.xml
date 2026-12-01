@@ -46,12 +46,15 @@
     <module>mojo-io-spec</module>
     <module>mojo-io-cache</module>
     <module>mojo-io-maven-extension</module>
+    <module>mojo-io-dist</module>
     <module>mojo-io-it</module>
   </modules>
 
   <properties>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <maven.compiler.release>17</maven.compiler.release>
+    <!-- Reproducible jars and archives: a release's archive is fetched by its sha256. -->
+    <project.build.outputTimestamp>2026-12-01T00:00:00Z</project.build.outputTimestamp>
 
     <!-- Lowest Maven we compile against; MojosExecutionStrategy exists since 3.9.0. -->
     <maven.version>3.9.9</maven.version>
