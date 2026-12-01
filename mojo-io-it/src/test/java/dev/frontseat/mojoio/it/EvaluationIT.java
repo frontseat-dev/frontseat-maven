@@ -73,8 +73,13 @@ class EvaluationIT {
         Path jar = fetched.resolve(api.get("path").asText());
         assertEquals(sha256(jar), api.get("sha256").asText());
         assertEquals("test", api.get("scope").asText());
-        JsonNode compiler = resolved(lib, "org.apache.maven.plugins:maven-compiler-plugin:jar:3.13.0");
-        assertEquals("plugin", compiler.get("for").asText());
+        // The compiler Maven binds by default, whichever its version is.
+        boolean compiler = false;
+        for (JsonNode r : lib.get("resolved")) {
+            compiler |= r.get("coordinate").asText().startsWith("org.apache.maven.plugins:maven-compiler-plugin:jar:")
+                    && r.get("for").asText().equals("plugin");
+        }
+        assertTrue(compiler, lib.get("resolved").toString());
 
         MavenBuild offline = MavenBuild.checkout(PROJECT, "resolve", "offline", MavenBuild.cacheDir("resolve-offline"));
         Path own = offline.dir().resolveSibling("offline-repository");
@@ -93,6 +98,36 @@ class EvaluationIT {
         MavenBuild.Result failed = control.runAllowingFailure("-o", "verify", "-Dmojoio.cache.enabled=false",
                 "-Dmaven.repo.local=" + controlOwn, "-Dmaven.repo.local.tail=" + described);
         assertNotEquals(0, failed.exitCode(), failed.log());
+    }
+
+    /**
+     * The test provider fetched is the one Surefire itself picks, whatever its version: Surefire 3.6.0
+     * runs JUnit 4 and 5 on the JUnit Platform alone, and has no provider of JUnit 3. An offline build of
+     * what was fetched then runs the tests, on Surefire 3.6.0 as on the version Maven binds by default.
+     */
+    @Test
+    void theTestProviderFetchedIsTheOneSurefirePicks() throws Exception {
+        MavenBuild online = MavenBuild.checkout(PROJECT, "provider", "online", MavenBuild.cacheDir("provider"));
+        Path pom = online.dir().resolve("pom.xml");
+        Files.writeString(pom, Files.readString(pom).replace("  <dependencyManagement>\n",
+                "  <build>\n    <pluginManagement>\n      <plugins>\n        <plugin>\n"
+                        + "          <artifactId>maven-surefire-plugin</artifactId>\n          <version>3.6.0</version>\n"
+                        + "        </plugin>\n      </plugins>\n    </pluginManagement>\n  </build>\n\n  <dependencyManagement>\n"));
+        Path fetched = online.dir().resolveSibling("fetched");
+        MavenBuild.deleteTree(fetched);
+        online.run("verify", "-Dmojoio.resolve=true", "-Dmojoio.graph.output=graph.json",
+                "-Dmaven.repo.local=" + fetched);
+        JsonNode lib = project(JSON.readTree(online.dir().resolve("graph.json").toFile()), "com.example.evaluation:lib");
+        assertEquals("test-provider",
+                resolved(lib, "org.apache.maven.surefire:surefire-junit-platform:jar:3.6.0").get("for").asText());
+        for (JsonNode r : lib.get("resolved")) {
+            assertFalse(r.get("coordinate").asText().contains("surefire-junit3"), r.toString());
+        }
+        Path own = online.dir().resolveSibling("offline-repository");
+        MavenBuild.deleteTree(own);
+        MavenBuild.Result built = online.run("-o", "verify", "-Dmojoio.cache.enabled=false",
+                "-Dmaven.repo.local=" + own, "-Dmaven.repo.local.tail=" + fetched);
+        assertTrue(built.log().contains("Tests run: 1, Failures: 0"), built.log());
     }
 
     /** A version that floats is refused by name when resolving, before anything is fetched for it. */

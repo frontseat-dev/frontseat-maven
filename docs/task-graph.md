@@ -26,9 +26,9 @@ mvn verify -Dmojoio.resolve=true -Dmojoio.graph.output=target/graph.json -Dmaven
 
 With `mojoio.resolve`, the dry run also resolves every artifact the build reads, and lists each in its
 project's `resolved`: the project's dependencies (every scope), each mojo's plugin with its
-dependencies, the test providers surefire and failsafe pick when tests run (resolved from surefire's
-own rules, 3.0.0 to 3.5.4; a provider it might pick is resolved too) and the compiler's annotation
-processor path. Run where the network is reached, it leaves in the local repository all that an
+dependencies, the test providers surefire and failsafe pick when tests run (Surefire's own mojo is
+asked which, through the methods its execution calls before a test runs, and resolves them itself)
+and the compiler's annotation processor path. Run where the network is reached, it leaves in the local repository all that an
 offline build of the same POMs reads (`mvn -o -Dmaven.repo.local.tail=fetched …`). It refuses by name,
 before anything is fetched for them, what no fetch can hold:
 
@@ -37,6 +37,7 @@ before anything is fetched for them, what no fetch can hold:
 | `floating-version` | A version range, `LATEST` or `RELEASE`, in a dependency, its dependencies or a plugin's. |
 | `snapshot` | A SNAPSHOT from outside the reactor. |
 | `unversioned-plugin` | A plugin, or an annotation processor, the project names with no version. |
+| `test-provider` | A Surefire or failsafe that cannot be asked which provider it runs the tests with. |
 
 Each is printed as `[mojo-io] REFUSED <reason>: …`.
 

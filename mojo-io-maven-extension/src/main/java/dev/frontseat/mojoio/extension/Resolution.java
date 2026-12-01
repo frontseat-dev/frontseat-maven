@@ -54,9 +54,9 @@ import org.eclipse.aether.version.VersionConstraint;
  *
  * <p>What a build reads is more than its dependencies and its plugins: surefire and failsafe resolve the
  * provider that runs the tests only when tests run, and the compiler resolves its annotation processor
- * path only when it compiles. Those are resolved here as the plugins pick them (see
- * {@link #testProviders}); a provider a plugin would not pick is resolved too, which costs a download and
- * changes nothing a build does.
+ * path only when it compiles. Surefire is asked which provider it picks, and resolves it itself
+ * ({@link #testProviders}); the annotation processors are resolved as the compiler's configuration names
+ * them.
  *
  * <p>A version that floats is refused by name: a range, {@code LATEST} or {@code RELEASE} resolves to
  * whatever a repository holds when it is asked, and a SNAPSHOT from outside the reactor to whatever was
@@ -76,17 +76,27 @@ public class Resolution {
         }
     }
 
-    private static final String SUREFIRE_GROUP = "org.apache.maven.surefire";
-
     private final RepositorySystem system;
     private final ProjectDependenciesResolver projects;
     private final PluginDependenciesResolver plugins;
+    private final org.apache.maven.plugin.BuildPluginManager buildPlugins;
+    private final org.apache.maven.plugin.MavenPluginManager pluginManager;
+    private final org.apache.maven.lifecycle.internal.LifecycleDependencyResolver lifecycle;
+    private final org.apache.maven.execution.scope.internal.MojoExecutionScope scope;
 
     @Inject
-    public Resolution(RepositorySystem system, ProjectDependenciesResolver projects, PluginDependenciesResolver plugins) {
+    public Resolution(RepositorySystem system, ProjectDependenciesResolver projects, PluginDependenciesResolver plugins,
+                      org.apache.maven.plugin.BuildPluginManager buildPlugins,
+                      org.apache.maven.plugin.MavenPluginManager pluginManager,
+                      org.apache.maven.lifecycle.internal.LifecycleDependencyResolver lifecycle,
+                      org.apache.maven.execution.scope.internal.MojoExecutionScope scope) {
+        this.scope = scope;
+        this.buildPlugins = buildPlugins;
         this.system = system;
         this.projects = projects;
         this.plugins = plugins;
+        this.pluginManager = pluginManager;
+        this.lifecycle = lifecycle;
     }
 
     /** One artifact resolved, keyed by its coordinate and what it is for. */
@@ -112,6 +122,26 @@ public class Resolution {
                 visit(child, what, through);
                 walk(child, false, what, through);
             }
+        }
+
+        /** Records an artifact resolved by a plugin itself, as it resolved it. */
+        void record(Artifact artifact, String what, String via) {
+            if (artifact.isSnapshot()) {
+                throw snapshot(ga(artifact) + ":" + artifact.getBaseVersion(), what + " in " + project);
+            }
+            String key = coordinate(artifact) + " " + what;
+            if (entries.containsKey(key)) {
+                return;
+            }
+            Map<String, Object> e = new LinkedHashMap<>();
+            e.put("coordinate", coordinate(artifact));
+            e.put("for", what);
+            e.put("scope", null);
+            e.put("via", via);
+            e.put("repository", repository(session, artifact, null, List.of()));
+            e.put("sha256", sha256(artifact.getFile().toPath()));
+            e.put("path", session.getLocalRepositoryManager().getPathForLocalArtifact(artifact));
+            entries.put(key, e);
         }
 
         private void visit(DependencyNode node, String what, String via) {
@@ -182,10 +212,6 @@ public class Resolution {
         if (failed != null) {
             throw new IllegalStateException(failed.getMessage(), failed);
         }
-        Map<String, String> testDependencies = new LinkedHashMap<>();
-        for (org.eclipse.aether.graph.Dependency d : result.getDependencies()) {
-            testDependencies.put(ga(d.getArtifact()), d.getArtifact().getBaseVersion());
-        }
 
         // Each mojo's plugin, with its dependencies, as its realm is made.
         Set<String> seen = new LinkedHashSet<>();
@@ -201,15 +227,8 @@ public class Resolution {
             }
             Function<String, Object> evaluator = evaluate.get(m);
             if (isTestRunner(m)) {
-                Map<String, String> pluginDependencies = new LinkedHashMap<>();
-                for (Dependency d : plugin.getDependencies()) {
-                    pluginDependencies.put(d.getGroupId() + ":" + d.getArtifactId(), d.getVersion());
-                }
-                for (String[] provider : testProviders(m.getVersion(), testDependencies, pluginDependencies)) {
-                    List<RemoteRepository> from = provider[0].equals(SUREFIRE_GROUP)
-                            ? project.getRemotePluginRepositories() : project.getRemoteProjectRepositories();
-                    found.walk(transitive(repo, new DefaultArtifact(provider[0], provider[1], "jar", provider[2]), from),
-                            true, "test-provider", m.getGroupId() + ":" + m.getArtifactId());
+                for (Artifact provider : testProviders(session, project, m)) {
+                    found.record(provider, "test-provider", m.getGroupId() + ":" + m.getArtifactId());
                 }
             }
             if (isCompiler(m)) {
@@ -227,42 +246,113 @@ public class Resolution {
     }
 
     /**
-     * The test providers surefire and failsafe resolve when tests run, from their own rules
-     * ({@code AbstractSurefireMojo}'s {@code ProviderInfo}s, 3.0.0 to 3.5.4): as group, artifact and
-     * version. Every provider that may apply is listed, since surefire picks one from them when it runs.
+     * The test providers surefire or failsafe runs the tests with, as the plugin itself picks them
+     * and resolves them: its own mojo, configured for the execution, is asked through the methods its
+     * execution calls before it runs a test (setupStuff, verifyParameters, generateTestClasspath,
+     * createProviders, and each provider's getProviderClasspath), which every Surefire 3 has. Which
+     * provider applies, and what each brings, is never written here, so a Surefire that picks
+     * otherwise is followed. One that cannot be asked so is refused by name.
      */
-    static List<String[]> testProviders(String version, Map<String, String> testDependencies,
-                                        Map<String, String> pluginDependencies) {
-        List<String[]> out = new ArrayList<>();
-        out.add(new String[] {SUREFIRE_GROUP, "surefire-junit3", version});
-        if (testDependencies.containsKey("org.testng:testng")) {
-            out.add(new String[] {SUREFIRE_GROUP, "surefire-testng", version});
-        }
-        boolean junit4 = testDependencies.containsKey("junit:junit") || testDependencies.containsKey("junit:junit-dep");
-        if (junit4) {
-            out.add(new String[] {SUREFIRE_GROUP, "surefire-junit4", version});
-            out.add(new String[] {SUREFIRE_GROUP, "surefire-junit47", version});
-        }
-        String platform = pluginDependencies.get("org.junit.platform:junit-platform-engine");
-        if (platform == null) {
-            platform = testDependencies.get("org.junit.platform:junit-platform-commons");
-        }
-        if (platform != null && !testDependencies.containsKey("org.junit.platform:junit-platform-runner")) {
-            out.add(new String[] {SUREFIRE_GROUP, "surefire-junit-platform", version});
-            if (!pluginDependencies.containsKey("org.junit.platform:junit-platform-engine")) {
-                String engine = null;
-                String api = testDependencies.get("org.junit.jupiter:junit-jupiter-api");
-                if (api != null && !testDependencies.containsKey("org.junit.jupiter:junit-jupiter-engine")) {
-                    engine = api;
-                    out.add(new String[] {"org.junit.jupiter", "junit-jupiter-engine", engine});
-                }
-                if (junit4 && engine != null && !testDependencies.containsKey("org.junit.vintage:junit-vintage-engine")) {
-                    out.add(new String[] {"org.junit.vintage", "junit-vintage-engine", engine});
+    private List<Artifact> testProviders(MavenSession session, MavenProject project, MojoExecution m) {
+        String plugin = m.getArtifactId() + ":" + m.getVersion();
+        Object mojo = null;
+        boolean entered = false;
+        try {
+            // The test classpath, as the mojo would see it, but for the projects of the reactor, which a
+            // description builds none of.
+            java.util.Set<org.apache.maven.artifact.Artifact> reactor = new java.util.HashSet<>();
+            for (MavenProject p : session.getProjects()) {
+                reactor.add(p.getArtifact());
+            }
+            java.util.Collection<String> test = DependencyResolution.toScopes(org.apache.maven.artifact.Artifact.SCOPE_TEST);
+            lifecycle.resolveProjectDependencies(project, test, test, session, false, reactor);
+            project.setArtifactFilter(new org.apache.maven.artifact.resolver.filter.CumulativeScopeArtifactFilter(test));
+            buildPlugins.getPluginRealm(session, m.getMojoDescriptor().getPluginDescriptor());
+            // Configured as Maven configures a mojo it runs, in the scope of its execution.
+            scope.enter();
+            entered = true;
+            scope.seed(MavenProject.class, project);
+            scope.seed(MojoExecution.class, m);
+            seedMaven4(session, project, m);
+            mojo = pluginManager.getConfiguredMojo(org.apache.maven.plugin.Mojo.class, session, m);
+            call(mojo, "setupStuff");
+            call(mojo, "verifyParameters");
+            Object classpath = call(mojo, "generateTestClasspath");
+            Object providers = call(mojo, "createProviders", classpath);
+            List<Artifact> out = new ArrayList<>();
+            for (Object provider : (Iterable<?>) providers) {
+                java.lang.reflect.Method resolved = provider.getClass().getMethod("getProviderClasspath");
+                resolved.setAccessible(true);
+                for (Object artifact : (Iterable<?>) resolved.invoke(provider)) {
+                    out.add(org.apache.maven.RepositoryUtils.toArtifact((org.apache.maven.artifact.Artifact) artifact));
                 }
             }
-            out.add(new String[] {"org.junit.platform", "junit-platform-launcher", platform});
+            return out;
+        } catch (Exception e) {
+            Throwable cause = e instanceof java.lang.reflect.InvocationTargetException i && i.getCause() != null
+                    ? i.getCause() : e;
+            throw new Refused("test-provider", plugin + " of " + project.getGroupId() + ":" + project.getArtifactId()
+                    + " could not be asked which provider it runs the tests with: " + cause);
+        } finally {
+            if (mojo != null) {
+                pluginManager.releaseMojo(mojo, m);
+            }
+            if (entered) {
+                try {
+                    scope.exit();
+                } catch (org.apache.maven.plugin.MojoExecutionException e) {
+                    throw new IllegalStateException(e.getMessage(), e);
+                }
+            }
         }
-        return out;
+    }
+
+    /**
+     * What Maven 4 seeds besides, in the scope of a mojo's execution (its DefaultBuildPluginManager): the
+     * project and the execution of its own API. Maven 3.9 has neither, and nothing is seeded there.
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private void seedMaven4(MavenSession session, MavenProject project, MojoExecution m) throws ReflectiveOperationException {
+        ClassLoader core = MavenSession.class.getClassLoader();
+        Class<?> internal;
+        try {
+            internal = Class.forName("org.apache.maven.internal.impl.InternalMavenSession", false, core);
+        } catch (ClassNotFoundException maven3) {
+            return;
+        }
+        Object api = MavenSession.class.getMethod("getSession").invoke(session);
+        Object v4 = internal.getMethod("from", Class.forName("org.apache.maven.api.Session", false, core)).invoke(null, api);
+        Class project4 = Class.forName("org.apache.maven.api.Project", false, core);
+        scope.seed(project4, internal.getMethod("getProject", MavenProject.class).invoke(v4, project));
+        Class execution4 = Class.forName("org.apache.maven.api.MojoExecution", false, core);
+        Object execution = Class.forName("org.apache.maven.internal.impl.DefaultMojoExecution", false, core)
+                .getConstructor(internal, MojoExecution.class).newInstance(v4, m);
+        scope.seed(execution4, execution);
+    }
+
+    /**
+     * Calls a method of the mojo's class or of a class above it, by name, whatever its access, with
+     * no arguments where it takes none, or with each given, or with an empty array for varargs alone.
+     */
+    private static Object call(Object target, String name, Object... arguments) throws ReflectiveOperationException {
+        for (Class<?> c = target.getClass(); c != null; c = c.getSuperclass()) {
+            for (java.lang.reflect.Method method : c.getDeclaredMethods()) {
+                if (!method.getName().equals(name)) {
+                    continue;
+                }
+                Object[] given = arguments;
+                if (method.getParameterCount() != arguments.length) {
+                    if (!(method.isVarArgs() && method.getParameterCount() == 1 && arguments.length == 0)) {
+                        continue;
+                    }
+                    given = new Object[] {java.lang.reflect.Array.newInstance(
+                            method.getParameterTypes()[0].getComponentType(), 0)};
+                }
+                method.setAccessible(true);
+                return method.invoke(target, given);
+            }
+        }
+        throw new NoSuchMethodException(target.getClass().getName() + "." + name);
     }
 
     /** The compiler's annotation processor path, each as its configuration names it. */
