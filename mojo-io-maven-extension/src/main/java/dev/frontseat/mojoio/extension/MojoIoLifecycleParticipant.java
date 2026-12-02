@@ -30,11 +30,20 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
         this.strategy = strategy;
     }
 
-    /** Resolving for a fetch: a plugin with no version is refused before anything is resolved. */
+    /**
+     * Resolving for a fetch: a repository the fetch does not name for itself, and a plugin with no version,
+     * are refused before anything is resolved.
+     */
     @Override
     public void afterProjectsRead(MavenSession session) throws MavenExecutionException {
         if (!MojoIoConfig.from(session).resolve()) {
             return;
+        }
+        if (FetchedRepository.own(session) == null) {
+            throw new MavenExecutionException(new Resolution.Refused("shared-repository", "a fetch fills a local "
+                    + "repository of its own, which it then makes the same each time, and was named none. Name "
+                    + "one with -Dmaven.repo.local, other than ~/.m2/repository.").getMessage(),
+                    session.getTopLevelProject() == null ? null : session.getTopLevelProject().getFile());
         }
         for (MavenProject project : session.getProjects()) {
             try {
@@ -52,9 +61,10 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
         if (!config.enabled()) {
             return;
         }
-        if (config.resolve() && session.getRepositorySession() != null) {
+        java.nio.file.Path own = config.resolve() ? FetchedRepository.own(session) : null;
+        if (own != null) {
             try {
-                FetchedRepository.normalize(session.getRepositorySession().getLocalRepository().getBasedir().toPath());
+                FetchedRepository.normalize(own);
             } catch (java.io.UncheckedIOException e) {
                 throw new MavenExecutionException(e.getMessage(), e.getCause());
             }
