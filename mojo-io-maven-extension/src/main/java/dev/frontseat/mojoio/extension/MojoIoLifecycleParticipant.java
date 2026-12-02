@@ -31,6 +31,41 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
     }
 
     /**
+     * Resolving for a fetch: p2's mirrors are not used ({@link #P2_MIRRORS}), before Tycho asks any p2
+     * repository, so that what is fetched comes from the repository named and nowhere else.
+     */
+    @Override
+    public void afterSessionStart(MavenSession session) {
+        if (MojoIoConfig.from(session).resolve()) {
+            mirrorsOff(session);
+        }
+    }
+
+    /**
+     * What Tycho reads to use a p2 repository's mirrors: {@code eclipse.p2.mirrors}, and before it the
+     * deprecated {@code tycho.disableP2Mirrors}, each first of the user's properties
+     * ({@code MavenPropertyHelper.getGlobalProperty}). Mirrors on, Tycho fetches from whichever host it
+     * picks and keeps in its cache which, and what it picked: a fetch would not leave the same bytes twice.
+     */
+    static final String P2_MIRRORS = "eclipse.p2.mirrors";
+
+    /** Turns p2's mirrors off for Tycho, whatever else the build was told. */
+    static void mirrorsOff(MavenSession session) {
+        java.util.Properties user = session.getUserProperties();
+        user.setProperty(P2_MIRRORS, "false");
+        String deprecated = "tycho.disableP2Mirrors";
+        boolean said = user.containsKey(deprecated) || session.getSystemProperties().containsKey(deprecated);
+        if (session.getSettings() != null) {
+            for (org.apache.maven.settings.Profile profile : session.getSettings().getProfiles()) {
+                said |= profile.getProperties().containsKey(deprecated);
+            }
+        }
+        if (said) {
+            user.setProperty(deprecated, "true");
+        }
+    }
+
+    /**
      * Resolving for a fetch: a repository the fetch does not name for itself, and a plugin with no version,
      * are refused before anything is resolved.
      */

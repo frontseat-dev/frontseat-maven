@@ -197,7 +197,7 @@ class EvaluationIT {
                 "Tycho's cache is among what is fetched: " + p2.keySet());
         for (String project : List.of("tycho-bundles", "tycho-p2")) {
             MavenBuild offline = MavenBuild.checkout(project, "same-bytes", project + "-offline");
-            MavenBuild.Result built = offline.run("-o", "verify", "-Declipse.p2.mirrors=false",
+            MavenBuild.Result built = offline.run("-o", "verify",
                     "-Dmaven.repo.local=" + work.resolve(project + "-first-repository"));
             assertTrue(built.log().contains("Tests run: 1, Failures: 0"), built.log());
             assertFalse(built.log().contains("classpath might be incomplete"), project + "\n" + built.log());
@@ -220,7 +220,7 @@ class EvaluationIT {
         MavenBuild online = MavenBuild.checkout(project, "same-bytes", project + "-" + which);
         Path repository = online.dir().resolveSibling(project + "-" + which + "-repository");
         MavenBuild.deleteTree(repository);
-        online.run("verify", "-Dmojoio.resolve=true", "-Dmojoio.graph.output=graph.json", "-Declipse.p2.mirrors=false",
+        online.run("verify", "-Dmojoio.resolve=true", "-Dmojoio.graph.output=graph.json",
                 "-Dmaven.repo.local=" + repository);
         return files(repository);
     }
