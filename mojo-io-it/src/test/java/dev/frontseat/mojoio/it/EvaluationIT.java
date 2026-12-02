@@ -196,6 +196,8 @@ class EvaluationIT {
         JsonNode provider = resolved(project, "org.apache.maven.surefire:surefire-junit-platform:jar:3.5.3");
         assertEquals("test-provider", provider.get("for").asText());
         assertEquals("org.apache.maven.plugins:maven-failsafe-plugin", provider.get("via").asText());
+        // The repository it came from, of the plugin's, as the resolver recorded it beside the jar.
+        assertFalse(provider.get("repository").isNull(), provider.toString());
         MavenBuild offline = MavenBuild.checkout("it-hooks", "failsafe", "offline");
         Files.writeString(offline.dir().resolve("pom.xml"), Files.readString(pom));
         Path own = offline.dir().resolveSibling("offline-repository");
