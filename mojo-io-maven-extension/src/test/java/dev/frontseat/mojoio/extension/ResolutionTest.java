@@ -45,6 +45,9 @@ class ResolutionTest {
         RemoteRepository colon = new RemoteRepository.Builder("a:b", "default", "https://example.com/m2").build();
         Files.writeString(record, "provider-1.0.jar>a-COLON-b-0123456789abcdef0123456789abcdef01234567=\n");
         assertSame(colon, Resolution.recorded(artifact, List.of(colon), id -> id.replace(":", "-COLON-")));
+        // Resolver 2.0.13 to 2.0.22 key it by its id alone, made a path segment.
+        Files.writeString(record, "provider-1.0.jar>a-COLON-b=\n");
+        assertSame(colon, Resolution.recorded(artifact, List.of(colon), id -> id.replace(":", "-COLON-")));
         Files.writeString(record, "provider-1.0.jar>a:b=\n");
         assertSame(colon, Resolution.recorded(artifact, List.of(colon), id -> id.replace(":", "-COLON-")));
 
