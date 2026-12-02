@@ -3,7 +3,7 @@
           xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
           xsi:schemaLocation="http://maven.apache.org/ASSEMBLY/2.2.0 https://maven.apache.org/xsd/assembly-2.2.0.xsd">
   <!-- The jars at the top of the archive, by their artifactIds: mojo-io-maven-extension.jar,
-       mojo-io-spec.jar, mojo-io-cache.jar. -->
+       mojo-io-spec.jar, mojo-io-cache.jar; and the licence they are released under, LICENSE. -->
   <id>jars</id>
   <formats>
     <format>tar.gz</format>
@@ -18,4 +18,11 @@
       <fileMode>0644</fileMode>
     </dependencySet>
   </dependencySets>
+  <files>
+    <file>
+      <source>../LICENSE</source>
+      <outputDirectory>/</outputDirectory>
+      <fileMode>0644</fileMode>
+    </file>
+  </files>
 </assembly>
