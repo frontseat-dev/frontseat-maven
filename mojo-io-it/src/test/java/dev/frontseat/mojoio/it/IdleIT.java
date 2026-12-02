@@ -23,7 +23,7 @@ class IdleIT {
         assumeFalse(MavenBuild.daemon(), "mvnd refuses the code: see aBuildInMvndsDaemonIsRefusedTheCode");
         exits(IDLE, "plain");
         exits(IDLE, "unscanned");
-        exits(0, "listed", "-DdependenciesToScan=com.example.idle:tests");
+        exits(0, "generated");
     }
 
     /** Tests of a test source root a mojo adds (build-helper's add-test-source) are run, and the build is not idle. */
@@ -47,13 +47,19 @@ class IdleIT {
     }
 
     /**
-     * {@code -DdependenciesToScan} over a list the POM writes is what Surefire scans, and its tests are seen
-     * to run. The control: the POM's list alone, which names a module of no test, runs none.
+     * {@code -DdependenciesToScan} over a list the POM writes is what Maven 3 has Surefire scan, and its
+     * tests are seen to run; Maven 4 keeps the POM's list, and the build ran none. Either way the exit is
+     * what Surefire did. The control: the POM's list alone, which names a module of no test, runs none.
      */
     @Test
     void theCommandLinesDependenciesToScanOverThePomsListIsSeenToRun() {
         assumeFalse(MavenBuild.daemon());
-        exits(0, "listed", "-DdependenciesToScan=com.example.idle:tests");
+        MavenBuild.Result result = run("listed", "-DdependenciesToScan=com.example.idle:tests");
+        boolean ran = result.log().contains("Tests run: 1, Failures: 0");
+        if (!result.log().contains("Apache Maven 4.")) {
+            assertTrue(ran, "Maven 3 scans what the command line names\n" + result.log());
+        }
+        assertEquals(ran ? 0 : IDLE, result.exitCode(), result.log());
         exits(IDLE, "listed");
     }
 
@@ -97,12 +103,17 @@ class IdleIT {
 
     /** Asserts the exit of {@code mvn verify} of {@code module} and what it needs, told the idle code. */
     private static void exits(int expected, String module, String... more) {
+        MavenBuild.Result result = run(module, more);
+        assertEquals(expected, result.exitCode(), module + " " + String.join(" ", more) + "\n" + result.log());
+    }
+
+    /** {@code mvn verify} of {@code module} and what it needs, told the idle code. */
+    private static MavenBuild.Result run(String module, String... more) {
         java.util.List<String> goals = new java.util.ArrayList<>(java.util.List.of("verify", "-pl", module, "-am",
                 "-Dmojoio.idleExitCode=" + IDLE));
         goals.addAll(java.util.List.of(more));
-        MavenBuild.Result result = build(module + String.join("", more).replaceAll("[^A-Za-z0-9]", "-"))
+        return build(module + String.join("", more).replaceAll("[^A-Za-z0-9]", "-"))
                 .runAllowingFailure(goals.toArray(String[]::new));
-        assertEquals(expected, result.exitCode(), module + " " + String.join(" ", more) + "\n" + result.log());
     }
 
     private static MavenBuild build(String checkout) {
