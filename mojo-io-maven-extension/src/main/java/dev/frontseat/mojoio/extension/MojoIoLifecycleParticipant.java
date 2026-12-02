@@ -6,6 +6,9 @@ import javax.inject.Singleton;
 import org.apache.maven.AbstractMavenLifecycleParticipant;
 import org.apache.maven.MavenExecutionException;
 import org.apache.maven.execution.MavenSession;
+import org.apache.maven.plugin.prefix.DefaultPluginPrefixRequest;
+import org.apache.maven.plugin.prefix.NoPluginFoundForPrefixException;
+import org.apache.maven.plugin.prefix.PluginPrefixResolver;
 import org.apache.maven.project.MavenProject;
 
 /**
@@ -23,9 +26,28 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
 
     private final TaskGraphCollector graph;
     private final MojoIoExecutionStrategy strategy;
+    private final PluginPrefixResolver prefixes;
+
+    /**
+     * Whether Maven resolves {@code prefix}, for {@code project}, from what a repository lists of a group's
+     * plugins rather than from the project's own plugins, as it does for a goal of the command line
+     * ({@code MojoDescriptorCreator.findPluginForPrefix}). A prefix found nowhere is not: Maven fails on it.
+     */
+    private boolean fromRepository(MavenSession session, String prefix, MavenProject project) {
+        DefaultPluginPrefixRequest request = new DefaultPluginPrefixRequest(prefix, session);
+        request.setPom(project.getModel());
+        request.setRepositories(project.getRemotePluginRepositories());
+        try {
+            return prefixes.resolve(request).getRepository() != null;
+        } catch (NoPluginFoundForPrefixException absent) {
+            return false;
+        }
+    }
 
     @Inject
-    public MojoIoLifecycleParticipant(TaskGraphCollector graph, MojoIoExecutionStrategy strategy) {
+    public MojoIoLifecycleParticipant(TaskGraphCollector graph, MojoIoExecutionStrategy strategy,
+                                      PluginPrefixResolver prefixes) {
+        this.prefixes = prefixes;
         this.graph = graph;
         this.strategy = strategy;
     }
@@ -46,7 +68,7 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
                     session.getTopLevelProject() == null ? null : session.getTopLevelProject().getFile());
         }
         try {
-            Resolution.unprefixed(session.getGoals());
+            Resolution.named(session.getGoals(), session.getProjects(), (prefix, project) -> fromRepository(session, prefix, project));
         } catch (Resolution.Refused e) {
             throw new MavenExecutionException(e.getMessage(),
                     session.getTopLevelProject() == null ? null : session.getTopLevelProject().getFile());
