@@ -60,7 +60,7 @@ final class UpstreamState {
         for (String id : plugins) {
             // A plugin (or plugin dependency) built in this reactor is loaded as a packaged artifact,
             // with what it needs at runtime.
-            limits.put(id, later(model, limits.get(id), "package"));
+            limits.put(id, model.later(limits.get(id), "package"));
             withRuntime.add(id);
             queue.add(new Step(reactor.get(id), model.doneBy("package"), Set.of("compile", "runtime")));
         }
@@ -75,25 +75,25 @@ final class UpstreamState {
                 Map<String, Object> dependency = new HashMap<>();
                 dependency.put("type", d.getType() == null ? "jar" : d.getType());
                 dependency.put("classifier", d.getClassifier() == null || d.getClassifier().isBlank() ? null : d.getClassifier());
-                dependency.put("replaced", TaskGraphCollector.replacesMainArtifact(reactor.get(id)));
+                dependency.put("replacedAt", TaskGraphCollector.replacedAt(reactor.get(id), model));
                 String need = null;
                 boolean runs = false; // on a runtime or test classpath: its runtime dependencies come along
                 for (String phase : step.phases()) {
                     for (LifecycleModel.Link link : model.links(phase)) {
                         if (link.type().equals("dependencies") && LifecycleModel.scopes(link.scope()).contains(scope)) {
-                            need = later(model, need, TaskGraphCollector.upstreamPhase(dependency, link.phase()));
+                            need = model.later(need, TaskGraphCollector.upstreamPhase(dependency, link.phase()));
                             runs |= LifecycleModel.scopes(link.scope()).contains("runtime");
                         }
                     }
                 }
                 if (step.resolved().contains(scope)) {
-                    need = later(model, need, TaskGraphCollector.upstreamPhase(dependency, "ready"));
+                    need = model.later(need, TaskGraphCollector.upstreamPhase(dependency, "ready"));
                     runs |= step.resolved().contains("runtime");
                 }
                 if (need == null) {
                     continue;
                 }
-                String merged = later(model, limits.get(id), need);
+                String merged = model.later(limits.get(id), need);
                 boolean changed = !merged.equals(limits.get(id));
                 limits.put(id, merged);
                 if (changed || (runs && withRuntime.add(id))) {
@@ -126,15 +126,5 @@ final class UpstreamState {
             }
         }
         return seen;
-    }
-
-    private static String later(LifecycleModel model, String a, String b) {
-        if (a == null) {
-            return b;
-        }
-        if (b == null) {
-            return a;
-        }
-        return model.doneBy(b).size() > model.doneBy(a).size() ? b : a;
     }
 }
