@@ -96,6 +96,12 @@ final class MavenBuild {
         cmd.add("-B");
         cmd.add("-V"); // print the Maven version, so logs show which Maven line was exercised
         cmd.add("-Dmaven.ext.class.path=" + System.getProperty("mojoio.ext.classpath"));
+        if (daemon()) {
+            // A daemon keeps the model of every release version it read, by its coordinates alone, from one
+            // build to the next: a build system's sandbox of the same reactor elsewhere would be given the
+            // checkout's parent, and refused it as the wrong local POM.
+            cmd.add("-Dmvnd.noModelCache=true");
+        }
         String localRepo = System.getProperty("mojoio.it.localRepo");
         if (localRepo != null && !localRepo.isBlank()) {
             cmd.add("-Dmaven.repo.local=" + localRepo);
