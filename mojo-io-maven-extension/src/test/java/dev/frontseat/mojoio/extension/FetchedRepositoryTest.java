@@ -2,6 +2,8 @@ package dev.frontseat.mojoio.extension;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
@@ -61,5 +63,50 @@ class FetchedRepositoryTest {
         FetchedRepository.normalize(dir.resolve("repository"));
 
         assertEquals("#a date\nkept=\n", Files.readString(outside));
+    }
+
+    /**
+     * The locks Maven's resolver 2 takes, and the directories a fetch left empty, are removed. The
+     * control: a directory that holds a file is kept.
+     */
+    @Test
+    void locksAndWhatIsLeftEmptyAreRemoved(@TempDir Path repository) throws Exception {
+        Files.createDirectories(repository.resolve(".locks/artifact"));
+        Files.writeString(repository.resolve(".locks/artifact/org.example~a~1.0.lock"), "");
+        Files.createDirectories(repository.resolve("org/example/b/1.0"));
+        Files.writeString(repository.resolve("org/example/b/1.0/b-1.0.pom.lastUpdated"), "x");
+        Files.createDirectories(repository.resolve("org/example/a/1.0"));
+        Files.writeString(repository.resolve("org/example/a/1.0/a-1.0.jar"), "jar");
+
+        FetchedRepository.normalize(repository);
+
+        assertFalse(Files.exists(repository.resolve(".locks")));
+        assertFalse(Files.exists(repository.resolve("org/example/b")), "left empty");
+        assertTrue(Files.isRegularFile(repository.resolve("org/example/a/1.0/a-1.0.jar")));
+        assertTrue(Files.isDirectory(repository), "the repository itself is kept");
+    }
+
+    /** A fetch that left no repository where it was named is not taken as one made the same. */
+    @Test
+    void aRepositoryThatIsNotThereIsNotPassedOver(@TempDir Path dir) {
+        assertThrows(java.io.UncheckedIOException.class, () -> FetchedRepository.normalize(dir.resolve("none")));
+    }
+
+    /**
+     * The repository Maven shares is known where it is reached through a link, and a repository of the
+     * fetch's own through a link is its own, as it really is. The control: another directory is its own.
+     */
+    @Test
+    void theSharedRepositoryIsKnownAsItReallyIs(@TempDir Path dir) throws Exception {
+        Path shared = Files.createDirectories(dir.resolve("home/.m2/repository"));
+        Path linked = Files.createSymbolicLink(dir.resolve("linked"), shared);
+        assertNull(FetchedRepository.own(linked, shared));
+        assertNull(FetchedRepository.own(shared, dir.resolve("linked")));
+
+        Path mine = Files.createDirectories(dir.resolve("mine"));
+        Path toMine = Files.createSymbolicLink(dir.resolve("to-mine"), mine);
+        assertEquals(mine.toRealPath(), FetchedRepository.own(toMine, shared));
+        assertEquals(mine.toRealPath().resolve("not-yet"), FetchedRepository.own(toMine.resolve("not-yet"), shared),
+                "a repository not made yet");
     }
 }
