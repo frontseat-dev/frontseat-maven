@@ -36,10 +36,10 @@ before anything is fetched for them, what no fetch can hold:
 |---|---|
 | `floating-version` | A version range, `LATEST` or `RELEASE`, in a dependency, its dependencies or a plugin's. |
 | `snapshot` | A SNAPSHOT from outside the reactor. |
-| `unversioned-plugin` | A plugin, or an annotation processor, the project names with no version. |
+| `unversioned-plugin` | A plugin, or an annotation processor, the project names with no version; and a goal of the command line whose plugin a project does not version, named `groupId:artifactId:goal`, or by a prefix Maven finds among the project's plugins. |
 | `test-provider` | A Surefire or failsafe that cannot be asked which provider it runs the tests with. |
 | `shared-repository` | A fetch into no repository of its own: none named, or `~/.m2/repository`, which a fetch would make the same each time and so take from a person and other builds what they keep. Name one with `-Dmaven.repo.local` or settings' `<localRepository>`. |
-| `plugin-prefix` | A goal named by its plugin's prefix (`spotless:check`): Maven reads the prefix from what a repository lists of a group's plugins, which follows upstream and which a fetch does not keep. Name the plugin by its coordinates, `groupId:artifactId:version:goal`. A phase is not refused. |
+| `plugin-prefix` | A goal of the command line named by its plugin's prefix (`versions:help`, `versions:2.18.0:help`) that Maven finds in no plugin of a project, as Maven's own prefix resolver answers, and so reads from what a repository lists of a group's plugins, which follows upstream and which a fetch does not keep. A prefix of a plugin the project has (`surefire:test`, `spotless:check` with Spotless declared) is not refused, nor a phase, Maven 4's `before:` and `after:` phases among them. Declare the plugin, or name it by its coordinates, `groupId:artifactId:version:goal`. |
 
 Each is printed as `[mojo-io] REFUSED <reason>: …`.
 
@@ -48,8 +48,9 @@ same bytes: it takes out what the resolver writes of when and from where it aske
 found. `*.lastUpdated`, `resolver-status.properties`, each repository's `maven-metadata-<id>.xml`,
 `.meta/prefixes-*`, resolver 2's `.locks` and every directory left empty are removed; `_remote.repositories`
 loses its date and is sorted; Tycho's `.headers` lose when they were fetched. An offline build reads none
-of what is removed: a version is never taken from a repository's metadata (`floating-version`,
-`unversioned-plugin`) and a goal is never named by a prefix (`plugin-prefix`).
+of what is removed: no version is taken from a repository's metadata, for a dependency or a plugin
+(`floating-version`, `unversioned-plugin`), and no plugin from what a repository lists of a group's plugins
+(`plugin-prefix`).
 
 Not held: Tycho. A fetch does not turn p2's mirrors off, does not fetch the jars Tycho's classpath
 contributors add (OSGi's specification packages), and leaves `.meta/p2-*` in the order it was fetched. A
