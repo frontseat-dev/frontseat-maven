@@ -425,6 +425,23 @@ public class Resolution {
         }
     }
 
+    /**
+     * Refuses a goal of {@code goals} named by its plugin's prefix ({@code prefix:goal}): Maven reads the
+     * prefix from what a repository lists of a group's plugins ({@code <groupId>/maven-metadata-<id>.xml}),
+     * which changes as the group's plugins do, so a fetch does not keep it.
+     */
+    static void unprefixed(List<String> goals) {
+        for (String goal : goals) {
+            String mojo = goal.contains("@") ? goal.substring(0, goal.indexOf('@')) : goal;
+            if (mojo.split(":", -1).length == 2) {
+                throw new Refused("plugin-prefix", goal + " names its plugin by a prefix, which Maven reads from what "
+                        + "a repository lists of a group's plugins, as it lists them when asked: a fetch does not keep "
+                        + "that list, and an offline build could not read it. Name the plugin by its coordinates, "
+                        + "groupId:artifactId:version:goal.");
+            }
+        }
+    }
+
     private static Refused floating(String what, String where) {
         return new Refused("floating-version", what + ", " + where + ", resolves to whatever a repository holds "
                 + "when it is asked. Name one version.");

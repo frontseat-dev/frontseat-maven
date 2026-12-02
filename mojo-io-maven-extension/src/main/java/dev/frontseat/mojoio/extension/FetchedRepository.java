@@ -30,7 +30,10 @@ import org.apache.maven.execution.MavenSession;
  *   <li>a repository's {@code maven-metadata-<id>.xml} says what it held when it was asked, and
  *       {@code .meta/prefixes-<id>.txt} what a repository says it holds, by which the resolver filters
  *       what it asks of it: an offline build asks no repository, and reads neither, so they are removed
- *       (Tycho's index beside them, {@code .meta/p2-*}, is kept);</li>
+ *       (Tycho's index beside them, {@code .meta/p2-*}, is kept). Offline, Maven would read a group's
+ *       {@code maven-metadata-<id>.xml} for a goal named by its plugin's prefix, and an artifact's for a
+ *       version a repository decides, each of which a fetch refuses by name
+ *       ({@code plugin-prefix}, {@code floating-version}, {@code unversioned-plugin});</li>
  *   <li>a {@code .headers} file of Tycho's HTTP cache ({@code .cache/tycho}) keeps the response Tycho
  *       reads offline (its code, its last modification, its tag, where it was moved), without when it
  *       was fetched ({@code FILE-LAST_UPDATED}) and what is said of the answer rather than of the file:

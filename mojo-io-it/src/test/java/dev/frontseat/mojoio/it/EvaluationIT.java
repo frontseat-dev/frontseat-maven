@@ -275,6 +275,20 @@ class EvaluationIT {
     }
 
     /**
+     * A fetch of a goal named by its plugin's prefix is refused by name, before anything is resolved: Maven
+     * reads a prefix from what a repository lists of a group's plugins, which a fetch does not keep. The
+     * control, above: the same project fetched by a phase.
+     */
+    @Test
+    void aGoalNamedByItsPluginsPrefixIsRefusedInAFetch() {
+        MavenBuild build = MavenBuild.checkout("exact-versions", "refused", "prefix");
+        MavenBuild.Result result = build.runAllowingFailure("surefire:test", "-Dmojoio.resolve=true",
+                "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + repository(build));
+        assertNotEquals(0, result.exitCode(), result.log());
+        assertTrue(result.log().contains("[mojo-io] REFUSED plugin-prefix: surefire:test"), result.log());
+    }
+
+    /**
      * A fetch into the repository a person and other builds share is refused by name, before anything is
      * resolved: it would take out of it what they keep of when to ask again. The control: the same fetch
      * into a repository of its own is made, above.

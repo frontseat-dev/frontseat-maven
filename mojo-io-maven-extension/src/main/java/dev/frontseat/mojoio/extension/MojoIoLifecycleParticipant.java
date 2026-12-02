@@ -45,6 +45,12 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
                     + "one with -Dmaven.repo.local or settings' <localRepository>, other than ~/.m2/repository.").getMessage(),
                     session.getTopLevelProject() == null ? null : session.getTopLevelProject().getFile());
         }
+        try {
+            Resolution.unprefixed(session.getGoals());
+        } catch (Resolution.Refused e) {
+            throw new MavenExecutionException(e.getMessage(),
+                    session.getTopLevelProject() == null ? null : session.getTopLevelProject().getFile());
+        }
         for (MavenProject project : session.getProjects()) {
             try {
                 Resolution.versioned(project);

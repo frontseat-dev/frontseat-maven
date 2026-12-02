@@ -1,7 +1,10 @@
 package dev.frontseat.mojoio.extension;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -44,5 +47,23 @@ class ResolutionTest {
         assertNull(Resolution.recorded(artifact, List.of(CENTRAL)));
         Files.writeString(record, "provider-1.0.jar>central-mirror=\n");
         assertNull(Resolution.recorded(artifact, List.of(CENTRAL)));
+    }
+
+    /**
+     * A goal named by a plugin's prefix is refused in a fetch by name: Maven reads the prefix from what a
+     * repository lists of a group's plugins, which follows upstream. The controls: a phase, and a goal
+     * named by its plugin's coordinates, with an execution or without one.
+     */
+    @Test
+    void aGoalNamedByItsPluginsPrefixIsRefusedInAFetch() {
+        Resolution.Refused refused = assertThrows(Resolution.Refused.class,
+                () -> Resolution.unprefixed(List.of("verify", "spotless:check")));
+        assertTrue(refused.getMessage().startsWith("[mojo-io] REFUSED plugin-prefix:"), refused.getMessage());
+        assertTrue(refused.getMessage().contains("spotless:check"), refused.getMessage());
+        assertThrows(Resolution.Refused.class, () -> Resolution.unprefixed(List.of("spotless:check@format")));
+        assertDoesNotThrow(() -> Resolution.unprefixed(List.of("clean", "verify",
+                "com.diffplug.spotless:spotless-maven-plugin:2.44.0:check",
+                "com.diffplug.spotless:spotless-maven-plugin:2.44.0:check@format",
+                "org.apache.maven.plugins:maven-surefire-plugin:test")));
     }
 }
