@@ -94,7 +94,7 @@ public class MojoIoExecutionStrategy implements MojosExecutionStrategy {
         }
         if (!config.state()) {
             for (MojoExecution m : executions) {
-                runner.run(m);
+                run(m, session, project, runner);
             }
             return;
         }
@@ -119,6 +119,14 @@ public class MojoIoExecutionStrategy implements MojosExecutionStrategy {
         return started.containsKey(session);
     }
 
+    /** Runs one execution, and records whether it ran a test ({@link TestRuns}). */
+    private static void run(MojoExecution m, MavenSession session, MavenProject project, MojoExecutionRunner runner)
+            throws LifecycleExecutionException {
+        TestRuns.Before before = TestRuns.before(session, project, m);
+        runner.run(m);
+        TestRuns.after(session, m, before);
+    }
+
     /** Runs one execution and records what it changed in the project. */
     private void executeOne(MojoExecution m, MavenSession session, MavenProject project, MojoExecutionRunner runner,
                             PathNormalizer normalizer) throws LifecycleExecutionException {
@@ -127,7 +135,7 @@ public class MojoIoExecutionStrategy implements MojosExecutionStrategy {
         // change would be attributed to this mojo, so they are only tracked in sequential builds.
         boolean trackSystemProperties = !session.isParallel();
         ProjectState before = ProjectState.capture(project, trackSystemProperties);
-        runner.run(m);
+        run(m, session, project, runner);
         List<StateChange> state = List.of();
         String incomplete = null;
         try {

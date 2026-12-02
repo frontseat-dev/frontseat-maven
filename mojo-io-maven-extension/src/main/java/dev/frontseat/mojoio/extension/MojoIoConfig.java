@@ -30,6 +30,8 @@ import org.apache.maven.execution.MavenSession;
  *       {@code artifactId}). Other projects in the reactor replay their state but run no mojos, so
  *       {@code -pl app -am -Dmojoio.only=app} builds only {@code app} against its upstream modules'
  *       outputs (how a build system runs one task).</li>
+ *   <li>{@code mojoio.idleExitCode} (default unset): a code from 2 to 255 the build exits with where it
+ *       passed and ran no test, as Maven ran it ({@link TestRuns}).</li>
  * </ul>
  */
 public record MojoIoConfig(boolean enabled, boolean state, List<Path> graphOutputs, boolean resolve,
