@@ -7,8 +7,7 @@ import java.util.Properties;
 import org.apache.maven.execution.MavenSession;
 
 /**
- * Settings, read from {@code -D} user properties first, then system properties. The three features are
- * independent, so a tool can use exactly the parts it needs.
+ * Settings, read from {@code -D} user properties first, then system properties.
  *
  * <ul>
  *   <li>{@code mojoio.enabled} (default {@code true}): master switch.</li>
@@ -27,30 +26,14 @@ import org.apache.maven.execution.MavenSession;
  *       graph groups a project's executions into tasks. {@code phase}: one task per lifecycle phase (with its
  *       hooks). {@code stage}: compile, test, package, verify. {@code module}: one task per project. Fewer,
  *       bigger tasks mean fewer Maven invocations for a build system; smaller ones mean finer caching.</li>
- *   <li>{@code mojoio.cache.enabled} (default {@code true}): the built-in local cache.</li>
- *   <li>{@code mojoio.cache.dir} (default {@code ~/.m2/mojo-io-cache}),
- *       {@code mojoio.cache.read} / {@code mojoio.cache.write} (default {@code true}).</li>
- *   <li>{@code mojoio.audit} ({@code off} (default), {@code warn}, {@code fail}): observe the files
- *       every mojo reads and writes and the processes it starts, and report what its declaration does not
- *       cover (see Audit). Turns the cache off.</li>
- *   <li>{@code mojoio.strict} ({@code off}, {@code warn} (default), {@code fail}): report files a declared
- *       mojo writes outside its declared outputs; such executions are never stored, and {@code fail}
- *       fails the build.</li>
- *   <li>{@code mojoio.strict.cleanOutputs} (default {@code false}): delete declared outputs before a
- *       declared mojo runs, so leftovers (e.g. classes of deleted sources) never reach an entry.</li>
  *   <li>{@code mojoio.only} (default unset): comma-separated project ids ({@code groupId:artifactId} or
  *       {@code artifactId}). Other projects in the reactor replay their state but run no mojos, so
  *       {@code -pl app -am -Dmojoio.only=app} builds only {@code app} against its upstream modules'
- *       restored outputs (how an external build system runs one task).</li>
- *   <li>{@code mojoio.prerequisites} (default {@code true}): when a goal such as
- *       {@code surefire:test} is invoked directly, first run (or restore) the lifecycle it depends on.</li>
+ *       outputs (how a build system runs one task).</li>
  * </ul>
  */
-public record MojoIoConfig(boolean enabled, boolean state, List<Path> graphOutputs, boolean resolve, boolean cache, Path cacheDir,
-                           boolean read, boolean write, boolean prerequisites, Strict strict, boolean cleanOutputs,
+public record MojoIoConfig(boolean enabled, boolean state, List<Path> graphOutputs, boolean resolve,
                            java.util.Set<String> only, Granularity granularity) {
-
-    public enum Strict { OFF, WARN, FAIL }
 
     /** How the task graph groups a project's executions into tasks. */
     public enum Granularity { PHASE, STAGE, MODULE }
@@ -69,8 +52,6 @@ public record MojoIoConfig(boolean enabled, boolean state, List<Path> graphOutpu
     public static MojoIoConfig from(MavenSession session) {
         Properties user = session.getUserProperties();
         Properties system = session.getSystemProperties();
-        String dir = get(user, system, "mojoio.cache.dir",
-                Paths.get(System.getProperty("user.home"), ".m2", "mojo-io-cache").toString());
         String graph = get(user, system, "mojoio.graph.output", null);
         Path base = session.getRequest().getBaseDirectory() == null ? Paths.get("")
                 : Paths.get(session.getRequest().getBaseDirectory());
@@ -80,14 +61,6 @@ public record MojoIoConfig(boolean enabled, boolean state, List<Path> graphOutpu
                 graph == null ? List.of() : java.util.Arrays.stream(graph.split("\\s*,\\s*"))
                         .filter(f -> !f.isBlank()).map(f -> base.resolve(f).toAbsolutePath().normalize()).toList(),
                 bool(user, system, "mojoio.resolve", false),
-                // An audit runs every mojo, to observe it.
-                bool(user, system, "mojoio.cache.enabled", true) && Audit.mode(session) == Audit.Mode.OFF,
-                Paths.get(dir).toAbsolutePath().normalize(),
-                bool(user, system, "mojoio.cache.read", true),
-                bool(user, system, "mojoio.cache.write", true),
-                bool(user, system, "mojoio.prerequisites", true),
-                Strict.valueOf(get(user, system, "mojoio.strict", "warn").toUpperCase(java.util.Locale.ROOT)),
-                bool(user, system, "mojoio.strict.cleanOutputs", false),
                 java.util.Set.of(get(user, system, "mojoio.only", "").split("\\s*,\\s*")).stream()
                         .filter(x -> !x.isBlank()).collect(java.util.stream.Collectors.toUnmodifiableSet()),
                 Granularity.valueOf(get(user, system, "mojoio.graph.granularity", "stage").toUpperCase(java.util.Locale.ROOT)));

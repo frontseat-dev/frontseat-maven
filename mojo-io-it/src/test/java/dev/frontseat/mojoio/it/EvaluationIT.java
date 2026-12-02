@@ -26,7 +26,7 @@ class EvaluationIT {
     /** The same graph is written to every file named, so each project of a reactor can be given one. */
     @Test
     void theGraphIsWrittenToEachFileNamed() throws Exception {
-        MavenBuild build = MavenBuild.checkout(PROJECT, "graph-files", "a", MavenBuild.cacheDir("graph-files"));
+        MavenBuild build = MavenBuild.checkout(PROJECT, "graph-files", "a");
         build.run("verify", "-Dmojoio.graph.output=graph.json,lib/graph.json,app/graph.json");
         String root = Files.readString(build.dir().resolve("graph.json"));
         assertEquals(root, Files.readString(build.dir().resolve("lib/graph.json")));
@@ -41,7 +41,7 @@ class EvaluationIT {
      */
     @Test
     void aTestExecutionSaysWhetherItIsSkipped() throws Exception {
-        MavenBuild build = MavenBuild.checkout(PROJECT, "skip", "a", MavenBuild.cacheDir("skip"));
+        MavenBuild build = MavenBuild.checkout(PROJECT, "skip", "a");
         build.run("verify", "-Dmojoio.graph.output=graph.json");
         JsonNode graph = JSON.readTree(build.dir().resolve("graph.json").toFile());
         assertEquals("true", surefire(graph, "skipped").get("skip").asText());
@@ -49,7 +49,7 @@ class EvaluationIT {
         assertTrue(surefire(graph, "skipped-at-runtime").get("skip").isNull(),
                 "a property read from a file by an earlier mojo decides it");
         // As Maven decides it when the build runs.
-        MavenBuild.Result run = build.run("verify", "-Dmojoio.cache.enabled=false");
+        MavenBuild.Result run = build.run("verify");
         assertTrue(run.log().contains("Tests are skipped."), run.log());
     }
 
@@ -61,7 +61,7 @@ class EvaluationIT {
      */
     @Test
     void whatTheBuildResolvesIsWrittenAndFetchedForAnOfflineBuild() throws Exception {
-        MavenBuild online = MavenBuild.checkout(PROJECT, "resolve", "online", MavenBuild.cacheDir("resolve"));
+        MavenBuild online = MavenBuild.checkout(PROJECT, "resolve", "online");
         Path fetched = online.dir().resolveSibling("fetched");
         MavenBuild.deleteTree(fetched);
         online.run("verify", "-Dmojoio.resolve=true", "-Dmojoio.graph.output=graph.json",
@@ -81,21 +81,21 @@ class EvaluationIT {
         }
         assertTrue(compiler, lib.get("resolved").toString());
 
-        MavenBuild offline = MavenBuild.checkout(PROJECT, "resolve", "offline", MavenBuild.cacheDir("resolve-offline"));
+        MavenBuild offline = MavenBuild.checkout(PROJECT, "resolve", "offline");
         Path own = offline.dir().resolveSibling("offline-repository");
         MavenBuild.deleteTree(own);
-        MavenBuild.Result built = offline.run("-o", "verify", "-Dmojoio.cache.enabled=false",
+        MavenBuild.Result built = offline.run("-o", "verify",
                 "-Dmaven.repo.local=" + own, "-Dmaven.repo.local.tail=" + fetched);
         assertTrue(built.log().contains("Tests run: 1, Failures: 0"), built.log());
 
-        MavenBuild dry = MavenBuild.checkout(PROJECT, "resolve", "dry", MavenBuild.cacheDir("resolve-dry"));
+        MavenBuild dry = MavenBuild.checkout(PROJECT, "resolve", "dry");
         Path described = dry.dir().resolveSibling("described");
         MavenBuild.deleteTree(described);
         dry.run("verify", "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + described);
-        MavenBuild control = MavenBuild.checkout(PROJECT, "resolve", "control", MavenBuild.cacheDir("resolve-control"));
+        MavenBuild control = MavenBuild.checkout(PROJECT, "resolve", "control");
         Path controlOwn = control.dir().resolveSibling("control-repository");
         MavenBuild.deleteTree(controlOwn);
-        MavenBuild.Result failed = control.runAllowingFailure("-o", "verify", "-Dmojoio.cache.enabled=false",
+        MavenBuild.Result failed = control.runAllowingFailure("-o", "verify",
                 "-Dmaven.repo.local=" + controlOwn, "-Dmaven.repo.local.tail=" + described);
         assertNotEquals(0, failed.exitCode(), failed.log());
     }
@@ -107,7 +107,7 @@ class EvaluationIT {
      */
     @Test
     void theTestProviderFetchedIsTheOneSurefirePicks() throws Exception {
-        MavenBuild online = MavenBuild.checkout(PROJECT, "provider", "online", MavenBuild.cacheDir("provider"));
+        MavenBuild online = MavenBuild.checkout(PROJECT, "provider", "online");
         Path pom = online.dir().resolve("pom.xml");
         Files.writeString(pom, Files.readString(pom).replace("  <dependencyManagement>\n",
                 "  <build>\n    <pluginManagement>\n      <plugins>\n        <plugin>\n"
@@ -125,7 +125,7 @@ class EvaluationIT {
         }
         Path own = online.dir().resolveSibling("offline-repository");
         MavenBuild.deleteTree(own);
-        MavenBuild.Result built = online.run("-o", "verify", "-Dmojoio.cache.enabled=false",
+        MavenBuild.Result built = online.run("-o", "verify",
                 "-Dmaven.repo.local=" + own, "-Dmaven.repo.local.tail=" + fetched);
         assertTrue(built.log().contains("Tests run: 1, Failures: 0"), built.log());
     }
@@ -138,13 +138,13 @@ class EvaluationIT {
         refused("refused-snapshot", "snapshot");
         refused("refused-unversioned-plugin", "unversioned-plugin");
         // The control: the same artifacts at exact versions are resolved.
-        MavenBuild exact = MavenBuild.checkout("exact-versions", "refused", "exact", MavenBuild.cacheDir("refused"));
+        MavenBuild exact = MavenBuild.checkout("exact-versions", "refused", "exact");
         MavenBuild.Result result = exact.run("verify", "-Dmojoio.resolve=true", "-Dmojoio.graph.output=graph.json");
         assertFalse(result.log().contains("[mojo-io] REFUSED"), result.log());
     }
 
     private static void refused(String project, String reason) {
-        MavenBuild build = MavenBuild.checkout(project, "refused", project, MavenBuild.cacheDir("refused"));
+        MavenBuild build = MavenBuild.checkout(project, "refused", project);
         MavenBuild.Result result = build.runAllowingFailure("verify", "-Dmojoio.resolve=true",
                 "-Dmojoio.graph.output=graph.json");
         assertNotEquals(0, result.exitCode(), result.log());
