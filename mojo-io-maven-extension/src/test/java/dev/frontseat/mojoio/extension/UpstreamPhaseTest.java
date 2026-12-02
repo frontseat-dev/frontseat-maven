@@ -35,6 +35,16 @@ class UpstreamPhaseTest {
     }
 
     @Test
+    void aMainArtifactReplacedWhenPackagedNeedsThePackagedProject() {
+        Map<String, Object> dependency = new HashMap<>();
+        dependency.put("type", "jar");
+        dependency.put("replaced", true);
+        assertEquals("package", TaskGraphCollector.upstreamPhase(dependency, "ready"));
+        dependency.put("replaced", false);
+        assertEquals("ready", TaskGraphCollector.upstreamPhase(dependency, "ready"));
+    }
+
+    @Test
     void otherPhasesAreLeftAlone() {
         Map<String, Object> dependency = new HashMap<>();
         dependency.put("type", "test-jar");
