@@ -33,6 +33,13 @@ class ResolutionTest {
         Files.writeString(record, "provider-1.0.jar>central-0123456789abcdef0123456789abcdef01234567=\n");
         assertSame(CENTRAL, Resolution.recorded(artifact, List.of(CENTRAL)));
 
+        // Resolver 2 writes an id as a path segment, an id that is none made one.
+        RemoteRepository colon = new RemoteRepository.Builder("a:b", "default", "https://example.com/m2").build();
+        Files.writeString(record, "provider-1.0.jar>a-COLON-b-0123456789abcdef0123456789abcdef01234567=\n");
+        assertSame(colon, Resolution.recorded(artifact, List.of(colon), id -> id.replace(":", "-COLON-")));
+        Files.writeString(record, "provider-1.0.jar>a:b=\n");
+        assertSame(colon, Resolution.recorded(artifact, List.of(colon), id -> id.replace(":", "-COLON-")));
+
         Files.writeString(record, "provider-1.0.jar>other=\n");
         assertNull(Resolution.recorded(artifact, List.of(CENTRAL)));
         Files.writeString(record, "provider-1.0.jar>central-mirror=\n");

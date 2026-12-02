@@ -16,6 +16,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 import javax.inject.Inject;
 import javax.inject.Named;
 import javax.inject.Singleton;
@@ -514,10 +515,34 @@ public class Resolution {
 
     /**
      * What {@code _remote.repositories} beside the file says it was downloaded from, among {@code from}:
-     * by its id, as Maven 3.9's resolver writes it, or by its id and a sha1 of its address, as Maven 4's
-     * does ({@code <id>-<40 hex>}).
+     * by its id, as Maven 3.9's resolver writes it, or by its id made a path segment and a sha1 of its
+     * address, as Maven 4's does ({@code PathUtils.stringToPathSegment(id)-<40 hex>}).
      */
     static RemoteRepository recorded(Artifact artifact, List<RemoteRepository> from) {
+        return recorded(artifact, from, SEGMENT);
+    }
+
+    /** Resolver 2's {@code PathUtils.stringToPathSegment}, where Maven's resolver has it; resolver 1 writes the id as it is. */
+    private static final UnaryOperator<String> SEGMENT = segment();
+
+    private static UnaryOperator<String> segment() {
+        try {
+            java.lang.reflect.Method m = Class.forName("org.eclipse.aether.util.PathUtils", false,
+                    RemoteRepository.class.getClassLoader()).getMethod("stringToPathSegment", String.class);
+            return id -> {
+                try {
+                    return (String) m.invoke(null, id);
+                } catch (ReflectiveOperationException e) {
+                    throw new IllegalStateException(e);
+                }
+            };
+        } catch (ClassNotFoundException | NoSuchMethodException resolver1) {
+            return id -> id;
+        }
+    }
+
+    /** {@link #recorded(Artifact, List)}, with {@code segment} for how the resolver writes an id as a path segment. */
+    static RemoteRepository recorded(Artifact artifact, List<RemoteRepository> from, UnaryOperator<String> segment) {
         Path record = artifact.getFile().toPath().resolveSibling("_remote.repositories");
         if (!Files.isRegularFile(record)) {
             return null;
@@ -528,8 +553,9 @@ public class Resolution {
                 if (line.startsWith(prefix) && line.endsWith("=")) {
                     String id = line.substring(prefix.length(), line.length() - 1);
                     for (RemoteRepository r : from) {
-                        if (id.equals(r.getId()) || id.length() == r.getId().length() + 41 && id.startsWith(r.getId() + "-")
-                                && id.substring(r.getId().length() + 1).matches("[0-9a-f]{40}")) {
+                        String key = segment.apply(r.getId());
+                        if (id.equals(r.getId()) || id.length() == key.length() + 41 && id.startsWith(key + "-")
+                                && id.substring(key.length() + 1).matches("[0-9a-f]{40}")) {
                             return r;
                         }
                     }
