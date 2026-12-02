@@ -74,9 +74,11 @@ class EvaluationIT {
         JsonNode api = resolved(lib, "org.junit.jupiter:junit-jupiter-api:jar:5.11.4");
         Path jar = fetched.resolve(api.get("path").asText());
         // The repository the resolver recorded beside the jar: Central, or the mirror that stands in for it.
+        // Maven 3's resolver records it by its id, Maven 4's by its id and a sha1 of its address.
         String id = api.get("repository").get("id").asText();
-        assertTrue(Files.readAllLines(jar.resolveSibling("_remote.repositories"))
-                .contains(jar.getFileName() + ">" + id + "="), id);
+        String record = Files.readString(jar.resolveSibling("_remote.repositories"));
+        assertTrue(java.util.regex.Pattern.compile("(?m)^" + java.util.regex.Pattern.quote(jar.getFileName() + ">" + id)
+                + "(-[0-9a-f]{40})?=$").matcher(record).find(), id + "\n" + record);
         if (id.equals("central")) {
             assertEquals("https://repo.maven.apache.org/maven2", api.get("repository").get("url").asText());
         }
