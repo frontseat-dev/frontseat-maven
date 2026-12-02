@@ -25,6 +25,8 @@ import org.apache.maven.project.MavenProject;
 public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipant {
 
     /** In the project's build directory when a selected project was not built (see below). */
+    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(MojoIoLifecycleParticipant.class);
+
     static final String NOT_BUILT_MARKER = "mojo-io/not-built";
     static final String NOT_BUILT_MESSAGE = "[mojo-io] NOT BUILT";
 
@@ -105,6 +107,20 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
     }
 
     /**
+     * A build told to exit with a code of its own where it ran no test ({@code mojoio.idleExitCode}) is
+     * refused, before anything runs, where that cannot be done: a code that is not one of 2 to 255 (0 is a
+     * build that passed, 1 one that failed), and in mvnd's daemon, whose process outlives the build.
+     */
+    @Override
+    public void afterSessionStart(MavenSession session) throws MavenExecutionException {
+        try {
+            TestRuns.exitCode(session, System.getProperty("mvnd.id") != null);
+        } catch (Resolution.Refused e) {
+            throw new MavenExecutionException(e.getMessage(), (java.io.File) null);
+        }
+    }
+
+    /**
      * Resolving for a fetch: a repository the fetch does not name for itself, and a plugin with no version,
      * are refused before anything is resolved.
      */
@@ -161,6 +177,20 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
             graph.write(session, config.graphOutputs(), config.granularity());
             return;
         }
+        selected(session, config);
+        // Last, once nothing else of the build can fail it: a build that passed and ran no test says so.
+        Integer idle = TestRuns.exitCode(session, false);
+        if (idle != null && session.getResult() != null && !session.getResult().hasExceptions()
+                && TestRuns.idle(session)) {
+            LOG.info("[mojo-io] IDLE no test ran: exiting {} (mojoio.idleExitCode)", idle);
+            System.exit(idle);
+        }
+    }
+
+    /**
+     * Fails a build restricted with {@code mojoio.only} that did not really build the project it names.
+     */
+    private void selected(MavenSession session, MojoIoConfig config) throws MavenExecutionException {
         // A build system runs one task per invocation and caches what it leaves behind. If the build
         // ended without failing and without reaching a selected project, an empty result must not look
         // like success. Seen under mvnd: its builder has one cancel flag per daemon, set when a client

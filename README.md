@@ -175,6 +175,7 @@ example to make tests that hit a live service not cacheable, drop a file in `.mv
 | `mojoio.graph.output` | unset | Write the task graph to this file instead of running mojos (dry run). |
 | `mojoio.graph.granularity` | `stage` | How the graph groups a project's executions into tasks: `phase`, `stage` (compile, test, package, verify) or `module`. Fewer, bigger tasks mean fewer Maven invocations for a build system ([task graph](docs/task-graph.md#granularity)). |
 | `mojoio.only` | unset | Comma-separated project ids. Other reactor projects run no mojos; their recorded state is replayed ([rules](docs/state-format.md#replay-rules)): `-pl app -am -Dmojoio.only=app <invocation>` runs one task of `app` against the outputs of the tasks it depends on. |
+| `mojoio.idleExitCode` | unset | A code from 2 to 255 the build exits with where it passed and ran no test, so that a build system tells a task of no test from one whose tests passed. Whether a test ran is what Maven did, not what its configuration says: the `TEST-*.xml` reports each Surefire `test` and Failsafe `integration-test` execution wrote as it ran are summed. One told to write no such report (`disableXmlReport`, a `statelessTestsetReporter`), whose reports cannot be read, and any other execution bound to the `test` or `integration-test` phase (a runner this does not know) are taken to have run tests. Refused by name in mvnd's daemon, which the exit would end. |
 
 ## Published versions
 
