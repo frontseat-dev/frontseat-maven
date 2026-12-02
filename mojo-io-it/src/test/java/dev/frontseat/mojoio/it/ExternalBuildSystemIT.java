@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -178,6 +179,47 @@ class ExternalBuildSystemIT {
         assertTrue(cold.stream().noneMatch(ReferenceBuildSystem.Outcome::hit), cold.toString());
         assertTrue(Files.readString(build.dir().resolve("b/target/surefire-reports/TEST-sample.b.MainBTest.xml"))
                 .contains("tests=\"1\""));
+    }
+
+    /**
+     * A project whose main jar the Shade plugin replaces gives what depends on it the shaded jar, as
+     * Maven's reactor does: app's compile waits for lib's package, and compiles, task by task, against
+     * classes only the shaded jar holds. The control: where the shaded jar is attached, the main
+     * artifact is the plain one, and app's compile waits for lib's compile alone.
+     */
+    @Test
+    void aMainJarTheShadePluginReplacesIsWhatItsDependentsCompileAgainst() throws Exception {
+        MavenBuild build = MavenBuild.checkout("shaded-main", "shaded-main", "checkout");
+        List<ReferenceBuildSystem.Outcome> built = new ReferenceBuildSystem(build, MavenBuild.emptyDir("shaded-main", "bs"), "stage")
+                .build("verify");
+        assertTrue(built.stream().anyMatch(o -> o.task().equals("com.example.frontseat:app:compile")), built.toString());
+        List<String> replaced = compileDependsOn(build, "com.example.frontseat:app");
+        assertTrue(replaced.contains("com.example.frontseat:lib:package"), replaced.toString());
+
+        MavenBuild attached = MavenBuild.checkout("shaded-main", "shaded-main", "attached");
+        Path lib = attached.dir().resolve("lib/pom.xml");
+        Files.writeString(lib, Files.readString(lib).replace("<shadedArtifactAttached>false<", "<shadedArtifactAttached>true<"));
+        Path app = attached.dir().resolve("app/src/main/java/com/example/app/App.java");
+        Files.writeString(app, Files.readString(app).replace("shaded.org.apiguardian.api.API.class", "Object.class"));
+        attached.run("verify", "-Dmojoio.graph.output=graph.json", "-Dmojoio.graph.granularity=stage");
+        List<String> plain = compileDependsOn(attached, "com.example.frontseat:app");
+        assertTrue(plain.contains("com.example.frontseat:lib:compile"), plain.toString());
+        assertFalse(plain.contains("com.example.frontseat:lib:package"), plain.toString());
+    }
+
+    private static List<String> compileDependsOn(MavenBuild build, String project) throws IOException {
+        List<String> out = new java.util.ArrayList<>();
+        for (com.fasterxml.jackson.databind.JsonNode p : new com.fasterxml.jackson.databind.ObjectMapper()
+                .readTree(build.dir().resolve("graph.json").toFile()).get("projects")) {
+            if (p.get("id").asText().equals(project)) {
+                for (com.fasterxml.jackson.databind.JsonNode t : p.get("tasks")) {
+                    if (t.get("name").asText().equals("compile")) {
+                        t.get("dependsOn").forEach(d -> out.add(d.asText()));
+                    }
+                }
+            }
+        }
+        return out;
     }
 
     /**
