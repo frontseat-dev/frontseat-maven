@@ -9,7 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.function.BiPredicate;
+import java.util.function.BiFunction;
 import org.apache.maven.model.Build;
 import org.apache.maven.model.Model;
 import org.apache.maven.model.Plugin;
@@ -61,14 +61,21 @@ class ResolutionTest {
      * A goal is refused where Maven would take its plugin from a repository's metadata: a prefix Maven
      * finds in no plugin of a project but in what a repository lists of a group ({@code plugin-prefix}),
      * with a version or without; and {@code groupId:artifactId:goal} of a plugin a project does not
-     * version ({@code unversioned-plugin}). The controls: a phase, Maven 4's {@code before:} and
-     * {@code after:} phases, a prefix of a plugin a project declares, full coordinates, and
+     * version, or whose prefix it finds among a project's plugins that the project does not version
+     * ({@code unversioned-plugin}). The controls: a phase, Maven 4's {@code before:} and
+     * {@code after:} phases, a prefix of a plugin a project versions, or named with its version, full
+     * coordinates, and
      * {@code groupId:artifactId:goal} of a plugin every project versions.
      */
     @Test
     void aGoalIsRefusedWhereMavenWouldTakeItsPluginFromARepository() {
         MavenProject project = project();
-        BiPredicate<String, MavenProject> fromRepository = (prefix, p) -> prefix.equals("versions");
+        BiFunction<String, MavenProject, Resolution.Prefixed> fromRepository = (prefix, p) -> switch (prefix) {
+            case "versions" -> new Resolution.Prefixed("org.codehaus.mojo", "versions-maven-plugin", true);
+            case "surefire" -> new Resolution.Prefixed("org.apache.maven.plugins", "maven-surefire-plugin", false);
+            case "managed" -> new Resolution.Prefixed("com.example", "managed-maven-plugin", false);
+            default -> null;
+        };
 
         Resolution.Refused prefix = assertThrows(Resolution.Refused.class,
                 () -> Resolution.named(List.of("verify", "versions:display-dependency-updates"), List.of(project), fromRepository));
@@ -78,6 +85,9 @@ class ResolutionTest {
         Resolution.Refused unversioned = assertThrows(Resolution.Refused.class, () -> Resolution.named(
                 List.of("org.codehaus.mojo:versions-maven-plugin:help"), List.of(project), fromRepository));
         assertTrue(unversioned.getMessage().startsWith("[mojo-io] REFUSED unversioned-plugin:"), unversioned.getMessage());
+        // A prefix Maven finds among the project's plugins, of a plugin the project does not version.
+        assertThrows(Resolution.Refused.class, () -> Resolution.named(List.of("managed:run"), List.of(project), fromRepository));
+        assertDoesNotThrow(() -> Resolution.named(List.of("managed:1.0:run"), List.of(project), fromRepository));
 
         assertDoesNotThrow(() -> Resolution.named(List.of("clean", "verify", "before:verify", "after:verify",
                 "surefire:test", "surefire:test@x", "surefire:3.5.2:test",

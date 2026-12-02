@@ -9,6 +9,7 @@ import org.apache.maven.execution.MavenSession;
 import org.apache.maven.plugin.prefix.DefaultPluginPrefixRequest;
 import org.apache.maven.plugin.prefix.NoPluginFoundForPrefixException;
 import org.apache.maven.plugin.prefix.PluginPrefixResolver;
+import org.apache.maven.plugin.prefix.PluginPrefixResult;
 import org.apache.maven.project.MavenProject;
 
 /**
@@ -29,18 +30,19 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
     private final PluginPrefixResolver prefixes;
 
     /**
-     * Whether Maven resolves {@code prefix}, for {@code project}, from what a repository lists of a group's
-     * plugins rather than from the project's own plugins, as it does for a goal of the command line
-     * ({@code MojoDescriptorCreator.findPluginForPrefix}). A prefix found nowhere is not: Maven fails on it.
+     * The plugin Maven resolves {@code prefix} to, for {@code project}, as it does for a goal of the command
+     * line ({@code MojoDescriptorCreator.findPluginForPrefix}): from the project's own plugins, or from what
+     * a repository lists of a group's plugins. {@code null} for a prefix found nowhere: Maven fails on it.
      */
-    private boolean fromRepository(MavenSession session, String prefix, MavenProject project) {
+    private Resolution.Prefixed prefixed(MavenSession session, String prefix, MavenProject project) {
         DefaultPluginPrefixRequest request = new DefaultPluginPrefixRequest(prefix, session);
         request.setPom(project.getModel());
         request.setRepositories(project.getRemotePluginRepositories());
         try {
-            return prefixes.resolve(request).getRepository() != null;
+            PluginPrefixResult result = prefixes.resolve(request);
+            return new Resolution.Prefixed(result.getGroupId(), result.getArtifactId(), result.getRepository() != null);
         } catch (NoPluginFoundForPrefixException absent) {
-            return false;
+            return null;
         }
     }
 
@@ -68,7 +70,7 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
                     session.getTopLevelProject() == null ? null : session.getTopLevelProject().getFile());
         }
         try {
-            Resolution.named(session.getGoals(), session.getProjects(), (prefix, project) -> fromRepository(session, prefix, project));
+            Resolution.named(session.getGoals(), session.getProjects(), (prefix, project) -> prefixed(session, prefix, project));
         } catch (Resolution.Refused e) {
             throw new MavenExecutionException(e.getMessage(),
                     session.getTopLevelProject() == null ? null : session.getTopLevelProject().getFile());
