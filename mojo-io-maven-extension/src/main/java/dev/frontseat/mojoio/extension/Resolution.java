@@ -264,7 +264,7 @@ public class Resolution {
             for (MavenProject p : session.getProjects()) {
                 reactor.add(p.getArtifact());
             }
-            java.util.Collection<String> test = DependencyResolution.toScopes(org.apache.maven.artifact.Artifact.SCOPE_TEST);
+            java.util.Collection<String> test = DependencyResolution.TEST_SCOPES;
             lifecycle.resolveProjectDependencies(project, test, test, session, false, reactor);
             project.setArtifactFilter(new org.apache.maven.artifact.resolver.filter.CumulativeScopeArtifactFilter(test));
             buildPlugins.getPluginRealm(session, m.getMojoDescriptor().getPluginDescriptor());
