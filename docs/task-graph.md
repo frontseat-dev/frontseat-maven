@@ -41,6 +41,11 @@ before anything is fetched for them, what no fetch can hold:
 
 Each is printed as `[mojo-io] REFUSED <reason>: …`.
 
+Not held: a fetch made with Maven 4 and used directly as `maven.repo.local` by Maven 3.9 offline does not
+answer for its artifacts. Maven 4's resolver records the repository each came from by its id and a sha1 of
+its address, which Maven 3.9's does not read as the repository it is asked for. Build offline with the
+Maven line that fetched, or read the fetch as `maven.repo.local.tail`, which either line reads.
+
 ## Content
 
 ```jsonc
