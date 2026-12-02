@@ -299,6 +299,63 @@ class EvaluationIT {
     }
 
     /**
+     * A goal is checked in each project Maven runs it in. A reactor whose root declares the Versions plugin
+     * and whose module, of no parent, does not, and comes after the root (Maven 3.9 resolves a prefix
+     * with the reactor's first project): an aggregating goal, which Maven runs in the root alone
+     * ({@code versions:set}), is fetched; one that does not aggregate
+     * ({@code versions:display-dependency-updates}), which Maven runs in the module too, reading its prefix
+     * from a repository there, is refused by name.
+     */
+    @Test
+    void aGoalIsCheckedInEachProjectMavenRunsItIn() throws Exception {
+        MavenBuild build = MavenBuild.checkout("exact-versions", "refused", "aggregating");
+        Files.writeString(build.dir().resolve("pom.xml"), """
+                <project xmlns="http://maven.apache.org/POM/4.0.0">
+                  <modelVersion>4.0.0</modelVersion>
+                  <groupId>com.example.refused</groupId>
+                  <artifactId>root</artifactId>
+                  <version>1.0.0</version>
+                  <packaging>pom</packaging>
+                  <modules><module>module</module></modules>
+                  <build>
+                    <plugins>
+                      <plugin>
+                        <groupId>org.codehaus.mojo</groupId>
+                        <artifactId>versions-maven-plugin</artifactId>
+                        <version>2.18.0</version>
+                      </plugin>
+                    </plugins>
+                  </build>
+                </project>
+                """);
+        Files.createDirectories(build.dir().resolve("module"));
+        Files.writeString(build.dir().resolve("module/pom.xml"), """
+                <project xmlns="http://maven.apache.org/POM/4.0.0">
+                  <modelVersion>4.0.0</modelVersion>
+                  <groupId>com.example.refused</groupId>
+                  <artifactId>module</artifactId>
+                  <version>1.0.0</version>
+                  <dependencies>
+                    <dependency>
+                      <groupId>com.example.refused</groupId>
+                      <artifactId>root</artifactId>
+                      <version>1.0.0</version>
+                      <type>pom</type>
+                    </dependency>
+                  </dependencies>
+                </project>
+                """);
+        MavenBuild.Result aggregating = build.run("versions:set", "-DnewVersion=2.0.0", "-Dmojoio.resolve=true",
+                "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + repository(build));
+        assertFalse(aggregating.log().contains("[mojo-io] REFUSED"), aggregating.log());
+        MavenBuild.Result each = build.runAllowingFailure("versions:display-dependency-updates", "-Dmojoio.resolve=true",
+                "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + repository(build));
+        assertNotEquals(0, each.exitCode(), each.log());
+        assertTrue(each.log().contains("[mojo-io] REFUSED plugin-prefix: versions:display-dependency-updates"), each.log());
+        assertTrue(each.log().contains("com.example.refused:module"), each.log());
+    }
+
+    /**
      * A fetch into the repository a person and other builds share is refused by name, before anything is
      * resolved: it would take out of it what they keep of when to ask again. The control: the same fetch
      * into a repository of its own is made, above.

@@ -437,14 +437,19 @@ public class Resolution {
      *       project's plugins, where the project does not version the plugin, whose version Maven takes from
      *       a repository's metadata: {@code unversioned-plugin}.</li>
      * </ul>
+     * Each is checked for each project Maven runs the goal in, as Maven resolves it: in the top-level
+     * project, with the current project for the prefix where Maven 3.9 resolves it so ({@code current});
+     * and, where the goal does not aggregate ({@code aggregates}, asked only once the top-level project's
+     * checks have passed, so that a refused goal is never resolved), in each project of {@code projects}.
      * A phase, Maven 4's {@code before:} and {@code after:} phases among them, and a goal of four parts, are
      * not refused.
      */
     /** The plugin Maven resolves a prefix to, and whether from a repository's list of a group's plugins. */
     record Prefixed(String groupId, String artifactId, boolean repository) {}
 
-    static void named(List<String> goals, List<MavenProject> projects,
-                      java.util.function.BiFunction<String, MavenProject, Prefixed> prefixes) {
+    static void named(List<String> goals, MavenProject top, MavenProject current, List<MavenProject> projects,
+                      java.util.function.BiFunction<String, MavenProject, Prefixed> prefixes,
+                      java.util.function.Predicate<String> aggregates) {
         for (String task : goals) {
             if (task.indexOf(':') < 0 || task.startsWith("before:") || task.startsWith("after:")) {
                 continue;
@@ -453,34 +458,51 @@ public class Resolution {
             if (parts.length >= 4) {
                 continue;
             }
-            for (MavenProject project : projects) {
-                if (parts.length == 3 && parts[0].contains(".")) {
-                    if (!versions(project, parts[0], parts[1])) {
-                        throw new Refused("unversioned-plugin", task + " names the plugin " + parts[0] + ":" + parts[1]
-                                + ", which " + project.getGroupId() + ":" + project.getArtifactId() + " does not version, "
-                                + "so Maven would use whichever is latest when it is asked. Name its version, "
-                                + "groupId:artifactId:version:goal, or give it one in the project.");
-                    }
-                    continue;
-                }
-                Prefixed plugin = prefixes.apply(parts[0], project);
-                if (plugin == null) {
-                    continue;
-                }
-                if (plugin.repository()) {
-                    throw new Refused("plugin-prefix", task + " names its plugin by the prefix " + parts[0] + ", which "
-                            + "no plugin of " + project.getGroupId() + ":" + project.getArtifactId() + " has, so Maven "
-                            + "reads it from what a repository lists of a group's plugins, as it lists them when asked: "
-                            + "a fetch does not keep that list. Declare the plugin in the project, or name it by its "
-                            + "coordinates, groupId:artifactId:version:goal.");
-                }
-                if (parts.length < 3 && !versions(project, plugin.groupId(), plugin.artifactId())) {
-                    throw new Refused("unversioned-plugin", task + " names by its prefix the plugin " + plugin.groupId()
-                            + ":" + plugin.artifactId() + ", which " + project.getGroupId() + ":" + project.getArtifactId()
-                            + " does not version, so Maven would use whichever is latest when it is asked. Give it a "
-                            + "version in the project, or name it, prefix:version:goal.");
+            // As Maven calculates the task's segment: the prefix with the current project, the version from the
+            // top-level project's declaration.
+            if (current != null && current != top) {
+                goal(task, parts, current, top, prefixes);
+            }
+            goal(task, parts, top, top, prefixes);
+            if (!aggregates.test(task)) {
+                for (MavenProject project : projects) {
+                    goal(task, parts, project, project, prefixes);
                 }
             }
+        }
+    }
+
+    /**
+     * Refuses {@code task} where Maven, resolving its prefix with {@code prefixed} and its version from
+     * {@code versioned}, would take its plugin from a repository's metadata.
+     */
+    private static void goal(String task, String[] parts, MavenProject prefixed, MavenProject versioned,
+                             java.util.function.BiFunction<String, MavenProject, Prefixed> prefixes) {
+        if (parts.length == 3 && parts[0].contains(".")) {
+            if (!versions(versioned, parts[0], parts[1])) {
+                throw new Refused("unversioned-plugin", task + " names the plugin " + parts[0] + ":" + parts[1]
+                        + ", which " + versioned.getGroupId() + ":" + versioned.getArtifactId() + " does not version, "
+                        + "so Maven would use whichever is latest when it is asked. Name its version, "
+                        + "groupId:artifactId:version:goal, or give it one in the project.");
+            }
+            return;
+        }
+        Prefixed plugin = prefixes.apply(parts[0], prefixed);
+        if (plugin == null) {
+            return;
+        }
+        if (plugin.repository()) {
+            throw new Refused("plugin-prefix", task + " names its plugin by the prefix " + parts[0] + ", which "
+                    + "no plugin of " + prefixed.getGroupId() + ":" + prefixed.getArtifactId() + " has, so Maven "
+                    + "reads it from what a repository lists of a group's plugins, as it lists them when asked: "
+                    + "a fetch does not keep that list. Declare the plugin in the project, or name it by its "
+                    + "coordinates, groupId:artifactId:version:goal.");
+        }
+        if (parts.length < 3 && !versions(versioned, plugin.groupId(), plugin.artifactId())) {
+            throw new Refused("unversioned-plugin", task + " names by its prefix the plugin " + plugin.groupId()
+                    + ":" + plugin.artifactId() + ", which " + versioned.getGroupId() + ":" + versioned.getArtifactId()
+                    + " does not version, so Maven would use whichever is latest when it is asked. Give it a "
+                    + "version in the project, or name it, prefix:version:goal.");
         }
     }
 
