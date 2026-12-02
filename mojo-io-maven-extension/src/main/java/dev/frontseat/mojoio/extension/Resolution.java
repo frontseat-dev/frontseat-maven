@@ -124,8 +124,8 @@ public class Resolution {
             }
         }
 
-        /** Records an artifact resolved by a plugin itself, as it resolved it. */
-        void record(Artifact artifact, String what, String via) {
+        /** Records an artifact resolved by a plugin itself, as it resolved it, from {@code from}. */
+        void record(Artifact artifact, String what, String via, List<RemoteRepository> from) {
             if (artifact.isSnapshot()) {
                 throw snapshot(ga(artifact) + ":" + artifact.getBaseVersion(), what + " in " + project);
             }
@@ -138,7 +138,7 @@ public class Resolution {
             e.put("for", what);
             e.put("scope", null);
             e.put("via", via);
-            e.put("repository", repository(session, artifact, null, List.of()));
+            e.put("repository", repository(session, artifact, null, from));
             e.put("sha256", sha256(artifact.getFile().toPath()));
             e.put("path", session.getLocalRepositoryManager().getPathForLocalArtifact(artifact));
             entries.put(key, e);
@@ -228,7 +228,8 @@ public class Resolution {
             Function<String, Object> evaluator = evaluate.get(m);
             if (isTestRunner(m)) {
                 for (Artifact provider : testProviders(session, project, m)) {
-                    found.record(provider, "test-provider", m.getGroupId() + ":" + m.getArtifactId());
+                    found.record(provider, "test-provider", m.getGroupId() + ":" + m.getArtifactId(),
+                            project.getRemotePluginRepositories());
                 }
             }
             if (isCompiler(m)) {
@@ -511,8 +512,12 @@ public class Resolution {
         return r;
     }
 
-    /** What {@code _remote.repositories} beside the file says it was downloaded from, among {@code from}. */
-    private static RemoteRepository recorded(Artifact artifact, List<RemoteRepository> from) {
+    /**
+     * What {@code _remote.repositories} beside the file says it was downloaded from, among {@code from}:
+     * by its id, as Maven 3.9's resolver writes it, or by its id and a sha1 of its address, as Maven 4's
+     * does ({@code <id>-<40 hex>}).
+     */
+    static RemoteRepository recorded(Artifact artifact, List<RemoteRepository> from) {
         Path record = artifact.getFile().toPath().resolveSibling("_remote.repositories");
         if (!Files.isRegularFile(record)) {
             return null;
@@ -523,7 +528,8 @@ public class Resolution {
                 if (line.startsWith(prefix) && line.endsWith("=")) {
                     String id = line.substring(prefix.length(), line.length() - 1);
                     for (RemoteRepository r : from) {
-                        if (r.getId().equals(id)) {
+                        if (id.equals(r.getId()) || id.length() == r.getId().length() + 41 && id.startsWith(r.getId() + "-")
+                                && id.substring(r.getId().length() + 1).matches("[0-9a-f]{40}")) {
                             return r;
                         }
                     }
