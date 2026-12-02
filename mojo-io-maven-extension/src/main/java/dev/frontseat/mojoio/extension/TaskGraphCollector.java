@@ -207,7 +207,7 @@ public class TaskGraphCollector {
     }
 
     /** The parameters a mojo is skipped by: Maven's plugins name their switch so. */
-    private static final Set<String> SKIPS = Set.of("skip", "skipTests", "skipExec", "skipMain");
+    private static final Set<String> SKIPS = Set.of("skip", "skipTests", "skipITs", "skipExec", "skipMain");
 
     /**
      * Whether the execution is skipped: true where one of its switches ({@link #SKIPS}, a boolean) is

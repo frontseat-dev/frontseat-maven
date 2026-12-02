@@ -305,7 +305,7 @@ class EvaluationIT {
                         <groupId>org.eclipse.tycho</groupId>
                         <artifactId>tycho-surefire-plugin</artifactId>
                         <version>5.0.1</version>
-                        <configuration><skip>%s</skip></configuration>
+                        <configuration><skipITs>%s</skipITs></configuration>
                         <executions><execution><id>runtime</id><goals><goal>plugin-test</goal></goals></execution></executions>
                       </plugin>
                     </plugins>
