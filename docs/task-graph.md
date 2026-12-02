@@ -38,8 +38,22 @@ before anything is fetched for them, what no fetch can hold:
 | `snapshot` | A SNAPSHOT from outside the reactor. |
 | `unversioned-plugin` | A plugin, or an annotation processor, the project names with no version. |
 | `test-provider` | A Surefire or failsafe that cannot be asked which provider it runs the tests with. |
+| `shared-repository` | A fetch into no repository of its own: none named, or `~/.m2/repository`, which a fetch would make the same each time and so take from a person and other builds what they keep. Name one with `-Dmaven.repo.local` or settings' `<localRepository>`. |
+| `plugin-prefix` | A goal named by its plugin's prefix (`spotless:check`): Maven reads the prefix from what a repository lists of a group's plugins, which follows upstream and which a fetch does not keep. Name the plugin by its coordinates, `groupId:artifactId:version:goal`. A phase is not refused. |
 
 Each is printed as `[mojo-io] REFUSED <reason>: …`.
+
+A fetch then makes its repository the same whenever it is made of the same POMs, so two fetches leave the
+same bytes: it takes out what the resolver writes of when and from where it asked, and not of what it
+found. `*.lastUpdated`, `resolver-status.properties`, each repository's `maven-metadata-<id>.xml`,
+`.meta/prefixes-*`, resolver 2's `.locks` and every directory left empty are removed; `_remote.repositories`
+loses its date and is sorted; Tycho's `.headers` lose when they were fetched. An offline build reads none
+of what is removed: a version is never taken from a repository's metadata (`floating-version`,
+`unversioned-plugin`) and a goal is never named by a prefix (`plugin-prefix`).
+
+Not held: Tycho. A fetch does not turn p2's mirrors off, does not fetch the jars Tycho's classpath
+contributors add (OSGi's specification packages), and leaves `.meta/p2-*` in the order it was fetched. A
+pull request that fetches Tycho's target platform with Tycho's own `mirror-target-platform` replaces this.
 
 Not held: a fetch made with Maven 4 and used directly as `maven.repo.local` by Maven 3.9 offline does not
 answer for its artifacts. Maven 4's resolver records the repository each came from by its id and a sha1 of
