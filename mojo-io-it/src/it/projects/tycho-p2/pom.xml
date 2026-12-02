@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
   Two bundles built by Tycho, app requiring greeting and greeting a bundle of the p2 repository
-  (org.eclipse.equinox.common): a fetch holds what Tycho downloads of p2 while it builds, and what it
-  leaves of Tycho's HTTP cache is made the same each time.
+  (org.eclipse.equinox.common), named in a target definition (platform.target), which Maven 3 and 4
+  alike give Tycho: a fetch holds what Tycho downloads of p2 while it builds, and what it leaves of
+  Tycho's HTTP cache is made the same each time.
 -->
 <project xmlns="http://maven.apache.org/POM/4.0.0">
   <modelVersion>4.0.0</modelVersion>
@@ -17,13 +18,6 @@
   <properties>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
   </properties>
-  <repositories>
-    <repository>
-      <id>eclipse</id>
-      <layout>p2</layout>
-      <url>https://download.eclipse.org/releases/2025-12/</url>
-    </repository>
-  </repositories>
   <build>
     <plugins>
       <plugin>
@@ -31,6 +25,16 @@
         <artifactId>tycho-maven-plugin</artifactId>
         <version>5.0.1</version>
         <extensions>true</extensions>
+      </plugin>
+      <plugin>
+        <groupId>org.eclipse.tycho</groupId>
+        <artifactId>target-platform-configuration</artifactId>
+        <version>5.0.1</version>
+        <configuration>
+          <target>
+            <file>${maven.multiModuleProjectDirectory}/platform.target</file>
+          </target>
+        </configuration>
       </plugin>
     </plugins>
   </build>
