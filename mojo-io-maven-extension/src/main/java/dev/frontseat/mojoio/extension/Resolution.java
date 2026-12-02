@@ -444,6 +444,11 @@ public class Resolution {
      * A phase, Maven 4's {@code before:} and {@code after:} phases among them, and a goal of four parts, are
      * not refused.
      */
+    /** Whether a goal aggregates, as Maven answers, which may fail. */
+    interface Aggregates {
+        boolean test(String task) throws Exception;
+    }
+
     /** The plugin Maven resolves a prefix to, and whether from a repository's list of a group's plugins. */
     record Prefixed(String groupId, String artifactId, boolean repository) {}
 
