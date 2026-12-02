@@ -130,6 +130,33 @@ class EvaluationIT {
         assertTrue(built.log().contains("Tests run: 1, Failures: 0"), built.log());
     }
 
+    /**
+     * Failsafe runs integration tests with its integration-test goal, which is asked for its provider as
+     * Surefire's test goal is; its verify goal runs no test, and is asked for none. A project with
+     * failsafe is resolved, and an offline build of what was fetched runs its integration tests. The
+     * control, Surefire's provider, is {@link #theTestProviderFetchedIsTheOneSurefirePicks}.
+     */
+    @Test
+    void theProviderFailsafeRunsIntegrationTestsWithIsFetched() throws Exception {
+        MavenBuild online = MavenBuild.checkout("it-hooks", "failsafe", "online");
+        Path fetched = online.dir().resolveSibling("fetched");
+        MavenBuild.deleteTree(fetched);
+        MavenBuild.Result resolved = online.runAllowingFailure("verify", "-Dmojoio.resolve=true",
+                "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + fetched);
+        assertEquals(0, resolved.exitCode(), resolved.log());
+        JsonNode project = project(JSON.readTree(online.dir().resolve("graph.json").toFile()),
+                "com.example.samples:it-hooks");
+        JsonNode provider = resolved(project, "org.apache.maven.surefire:surefire-junit-platform:jar:3.5.2");
+        assertEquals("test-provider", provider.get("for").asText());
+        MavenBuild offline = MavenBuild.checkout("it-hooks", "failsafe", "offline");
+        Path own = offline.dir().resolveSibling("offline-repository");
+        MavenBuild.deleteTree(own);
+        MavenBuild.Result built = offline.run("-o", "verify",
+                "-Dmaven.repo.local=" + own, "-Dmaven.repo.local.tail=" + fetched);
+        assertTrue(Files.isRegularFile(offline.dir().resolve("target/failsafe-reports/TEST-sample.hooks.ServerIT.xml")),
+                built.log());
+    }
+
     /** A version that floats is refused by name when resolving, before anything is fetched for it. */
     @Test
     void aVersionThatFloatsIsRefusedByName() {
