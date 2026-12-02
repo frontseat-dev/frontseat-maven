@@ -103,7 +103,7 @@ public class TaskGraphCollector {
                 dep.put("scope", d.getScope() == null ? "compile" : d.getScope());
                 dep.put("type", d.getType() == null ? "jar" : d.getType());
                 dep.put("classifier", d.getClassifier() == null || d.getClassifier().isBlank() ? null : d.getClassifier());
-                dep.put("replaced", replacesMainArtifact(byId(session, id)));
+                dep.put("replacedAt", replacedAt(byId(session, id), model));
                 reactorDependencies.add(dep);
             }
         }
@@ -748,26 +748,36 @@ public class TaskGraphCollector {
      * The upstream phase a dependency needs. Where the lifecycle asks for "ready" (classes compiled),
      * that only serves the plain main artifact. Anything else only exists once the upstream project is
      * packaged: an attached artifact (any classifier: tests, sources, javadoc, …; or a type that implies
-     * one: test-jar, java-source, javadoc, ejb-client) and archives such as war or zip.
+     * one: test-jar, java-source, javadoc, ejb-client) and archives such as war or zip. A main artifact
+     * replaced when the project is packaged or after ({@code replacedAt}, see {@link #replacedAt}) is
+     * there once the phase it is replaced by is done.
      */
     static String upstreamPhase(Map<String, Object> dependency, String phase) {
+        Object replaced = dependency.get("replacedAt");
+        if (dependency.get("classifier") == null && replaced instanceof String at
+                && (phase.equals("ready") || phase.equals("package"))) {
+            return at;
+        }
         boolean packaged = dependency.get("classifier") != null
-                || !RESOLVABLE_WHEN_READY.contains(String.valueOf(dependency.get("type")))
-                || Boolean.TRUE.equals(dependency.get("replaced"));
+                || !RESOLVABLE_WHEN_READY.contains(String.valueOf(dependency.get("type")));
         return packaged && phase.equals("ready") ? "package" : phase;
     }
 
     /**
-     * Whether {@code project}'s main artifact is replaced when it is packaged, so that what depends on it
-     * reads the packaged file, as Maven's reactor gives it, and not the classes: the Shade plugin's shade
-     * goal, unless it attaches the shaded jar ({@code shadedArtifactAttached}) or writes it elsewhere
-     * ({@code outputFile}). A value that is not plainly {@code true} is taken as replacing it, which waits
+     * The phase by which {@code project}'s main artifact is replaced, or {@code null} where it is not, so
+     * that what depends on it reads the file it is replaced with, as Maven's reactor gives it, and not
+     * the classes: the Shade plugin's shade goal, run in the lifecycle (not bound to {@code none}),
+     * unless it attaches the shaded jar ({@code shadedArtifactAttached}), writes it elsewhere
+     * ({@code outputFile}) or names it otherwise than the build does ({@code finalName}). It is
+     * replaced by the phase its execution is bound to, and never before the project is packaged. A
+     * value that is not plainly one that keeps the main artifact is taken as replacing it, which waits
      * for more than may be needed and never for less.
      */
-    static boolean replacesMainArtifact(MavenProject project) {
+    static String replacedAt(MavenProject project, LifecycleModel model) {
         if (project == null) {
-            return false;
+            return null;
         }
+        String at = null;
         for (org.apache.maven.model.Plugin plugin : project.getBuildPlugins()) {
             if (!"org.apache.maven.plugins".equals(plugin.getGroupId()) || !"maven-shade-plugin".equals(plugin.getArtifactId())) {
                 continue;
@@ -776,18 +786,29 @@ public class TaskGraphCollector {
                 if (!e.getGoals().contains("shade")) {
                     continue;
                 }
+                String phase = e.getPhase() == null || e.getPhase().isBlank() ? "package" : e.getPhase().trim();
+                if (phase.equals("none")) {
+                    continue;
+                }
                 Object configuration = e.getConfiguration() != null ? e.getConfiguration() : plugin.getConfiguration();
                 Xpp3Dom c = configuration instanceof Xpp3Dom dom ? dom : null;
-                Xpp3Dom attached = c == null ? null : c.getChild("shadedArtifactAttached");
-                Xpp3Dom output = c == null ? null : c.getChild("outputFile");
-                boolean elsewhere = output != null && output.getValue() != null && !output.getValue().isBlank();
-                boolean attaches = attached != null && attached.getValue() != null && attached.getValue().trim().equals("true");
-                if (!elsewhere && !attaches) {
-                    return true;
+                boolean attaches = "true".equals(value(c, "shadedArtifactAttached"));
+                String output = value(c, "outputFile");
+                String name = value(c, "finalName");
+                boolean renamed = name != null && !name.equals(project.getBuild().getFinalName());
+                if (attaches || output != null || renamed) {
+                    continue;
                 }
+                at = model.later(at, model.later("package", model.treePhase(phase)));
             }
         }
-        return false;
+        return at;
+    }
+
+    /** A parameter's value as the configuration writes it, trimmed, or {@code null} where it writes none. */
+    private static String value(Xpp3Dom configuration, String name) {
+        Xpp3Dom child = configuration == null ? null : configuration.getChild(name);
+        return child == null || child.getValue() == null || child.getValue().isBlank() ? null : child.getValue().trim();
     }
 
     private static MavenProject byId(MavenSession session, String id) {
