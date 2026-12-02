@@ -26,6 +26,7 @@ import org.apache.maven.execution.MavenSession;
 import org.apache.maven.plugin.MojoExecution;
 import org.apache.maven.project.MavenProject;
 import org.apache.maven.rtinfo.RuntimeInformation;
+import org.codehaus.plexus.util.xml.Xpp3Dom;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -102,6 +103,7 @@ public class TaskGraphCollector {
                 dep.put("scope", d.getScope() == null ? "compile" : d.getScope());
                 dep.put("type", d.getType() == null ? "jar" : d.getType());
                 dep.put("classifier", d.getClassifier() == null || d.getClassifier().isBlank() ? null : d.getClassifier());
+                dep.put("replaced", replacesMainArtifact(byId(session, id)));
                 reactorDependencies.add(dep);
             }
         }
@@ -750,8 +752,51 @@ public class TaskGraphCollector {
      */
     static String upstreamPhase(Map<String, Object> dependency, String phase) {
         boolean packaged = dependency.get("classifier") != null
-                || !RESOLVABLE_WHEN_READY.contains(String.valueOf(dependency.get("type")));
+                || !RESOLVABLE_WHEN_READY.contains(String.valueOf(dependency.get("type")))
+                || Boolean.TRUE.equals(dependency.get("replaced"));
         return packaged && phase.equals("ready") ? "package" : phase;
+    }
+
+    /**
+     * Whether {@code project}'s main artifact is replaced when it is packaged, so that what depends on it
+     * reads the packaged file, as Maven's reactor gives it, and not the classes: the Shade plugin's shade
+     * goal, unless it attaches the shaded jar ({@code shadedArtifactAttached}) or writes it elsewhere
+     * ({@code outputFile}). A value that is not plainly {@code true} is taken as replacing it, which waits
+     * for more than may be needed and never for less.
+     */
+    static boolean replacesMainArtifact(MavenProject project) {
+        if (project == null) {
+            return false;
+        }
+        for (org.apache.maven.model.Plugin plugin : project.getBuildPlugins()) {
+            if (!"org.apache.maven.plugins".equals(plugin.getGroupId()) || !"maven-shade-plugin".equals(plugin.getArtifactId())) {
+                continue;
+            }
+            for (org.apache.maven.model.PluginExecution e : plugin.getExecutions()) {
+                if (!e.getGoals().contains("shade")) {
+                    continue;
+                }
+                Object configuration = e.getConfiguration() != null ? e.getConfiguration() : plugin.getConfiguration();
+                Xpp3Dom c = configuration instanceof Xpp3Dom dom ? dom : null;
+                Xpp3Dom attached = c == null ? null : c.getChild("shadedArtifactAttached");
+                Xpp3Dom output = c == null ? null : c.getChild("outputFile");
+                boolean elsewhere = output != null && output.getValue() != null && !output.getValue().isBlank();
+                boolean attaches = attached != null && attached.getValue() != null && attached.getValue().trim().equals("true");
+                if (!elsewhere && !attaches) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static MavenProject byId(MavenSession session, String id) {
+        for (MavenProject p : session.getProjects()) {
+            if ((p.getGroupId() + ":" + p.getArtifactId()).equals(id)) {
+                return p;
+            }
+        }
+        return null;
     }
 
     private static Path root(MavenSession session) {

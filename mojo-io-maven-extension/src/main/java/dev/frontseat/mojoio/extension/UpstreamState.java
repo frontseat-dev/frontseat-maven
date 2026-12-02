@@ -75,6 +75,7 @@ final class UpstreamState {
                 Map<String, Object> dependency = new HashMap<>();
                 dependency.put("type", d.getType() == null ? "jar" : d.getType());
                 dependency.put("classifier", d.getClassifier() == null || d.getClassifier().isBlank() ? null : d.getClassifier());
+                dependency.put("replaced", TaskGraphCollector.replacesMainArtifact(reactor.get(id)));
                 String need = null;
                 boolean runs = false; // on a runtime or test classpath: its runtime dependencies come along
                 for (String phase : step.phases()) {
