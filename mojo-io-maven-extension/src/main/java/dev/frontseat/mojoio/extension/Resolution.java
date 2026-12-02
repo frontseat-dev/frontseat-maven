@@ -568,8 +568,9 @@ public class Resolution {
 
     /**
      * What {@code _remote.repositories} beside the file says it was downloaded from, among {@code from}:
-     * by its id, as Maven 3.9's resolver writes it, or by its id made a path segment and a sha1 of its
-     * address, as Maven 4's does ({@code PathUtils.stringToPathSegment(id)-<40 hex>}).
+     * by its id, as Maven 3.9's resolver writes it, by its id made a path segment, as resolver 2.0.13 to
+     * 2.0.22 do, or by that and a sha1 of its address, as later ones do
+     * ({@code PathUtils.stringToPathSegment(id)-<40 hex>}).
      */
     static RemoteRepository recorded(Artifact artifact, List<RemoteRepository> from) {
         return recorded(artifact, from, SEGMENT);
@@ -607,7 +608,7 @@ public class Resolution {
                     String id = line.substring(prefix.length(), line.length() - 1);
                     for (RemoteRepository r : from) {
                         String key = segment.apply(r.getId());
-                        if (id.equals(r.getId()) || id.length() == key.length() + 41 && id.startsWith(key + "-")
+                        if (id.equals(r.getId()) || id.equals(key) || id.length() == key.length() + 41 && id.startsWith(key + "-")
                                 && id.substring(key.length() + 1).matches("[0-9a-f]{40}")) {
                             return r;
                         }
