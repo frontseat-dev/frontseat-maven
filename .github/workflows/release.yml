@@ -67,7 +67,8 @@ jobs:
             echo "Conventional Commits since $(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || echo 'the first commit') -> $version"
           fi
           if [ -n "$version" ]; then
-            mvn -B -q versions:set -DnewVersion="$version" -DgenerateBackupPoms=false -DprocessAllModules=true
+            # Keep project.build.outputTimestamp as committed: the archive is fetched by its sha256.
+            mvn -B -q versions:set -DnewVersion="$version" -DgenerateBackupPoms=false -DprocessAllModules=true -DupdateBuildOutputTimestampPolicy=never
             mvn -B -q -f adapters/reapi/pom.xml versions:set -DnewVersion="$version" -DgenerateBackupPoms=false
           fi
           echo "version=$(mvn -q -N help:evaluate -Dexpression=project.version -DforceStdout)" >> "$GITHUB_OUTPUT"
