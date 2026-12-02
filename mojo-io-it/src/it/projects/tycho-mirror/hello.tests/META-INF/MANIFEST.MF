@@ -1,0 +1,8 @@
+Manifest-Version: 1.0
+Bundle-ManifestVersion: 2
+Bundle-Name: Hello tests
+Bundle-SymbolicName: hello.tests
+Bundle-Version: 1.0.0.qualifier
+Bundle-RequiredExecutionEnvironment: JavaSE-21
+Require-Bundle: hello.bundle
+Import-Package: org.junit.jupiter.api;version="[5.11,6)"

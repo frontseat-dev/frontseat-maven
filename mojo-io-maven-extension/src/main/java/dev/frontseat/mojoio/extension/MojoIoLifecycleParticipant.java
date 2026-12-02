@@ -105,8 +105,19 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
     }
 
     /**
-     * Resolving for a fetch: a repository the fetch does not name for itself, and a plugin with no version,
-     * are refused before anything is resolved.
+     * Resolving for a fetch: p2's mirrors are not used ({@link TychoFetch#mirrorsOff}), before Tycho asks
+     * any p2 repository, so that what is fetched comes from the repository named and nowhere else.
+     */
+    @Override
+    public void afterSessionStart(MavenSession session) {
+        if (MojoIoConfig.from(session).resolve()) {
+            TychoFetch.mirrorsOff(session);
+        }
+    }
+
+    /**
+     * Resolving for a fetch: a repository the fetch does not name for itself, a plugin with no version, and
+     * a project Tycho builds that a fetch cannot ask Tycho for, are refused before anything is resolved.
      */
     @Override
     public void afterProjectsRead(MavenSession session) throws MavenExecutionException {
@@ -131,9 +142,11 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
             throw new MavenExecutionException(e.getMessage(),
                     session.getTopLevelProject() == null ? null : session.getTopLevelProject().getFile());
         }
+        boolean daemon = System.getProperty("mvnd.id") != null;
         for (MavenProject project : session.getProjects()) {
             try {
                 Resolution.versioned(project);
+                TychoFetch.loadable(project, daemon);
             } catch (Resolution.Refused e) {
                 throw new MavenExecutionException(e.getMessage(), project.getFile());
             }
