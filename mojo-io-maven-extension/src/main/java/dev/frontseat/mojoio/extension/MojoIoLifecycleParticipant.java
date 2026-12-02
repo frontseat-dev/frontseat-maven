@@ -54,14 +54,42 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
     /**
      * Whether Maven runs {@code task} once, in the top-level project, as it decides it when it calculates
      * the task's segment ({@code DefaultLifecycleTaskSegmentCalculator}): its mojo aggregates or needs no
-     * project. A goal Maven cannot resolve is taken to run in every project; Maven fails on it.
+     * project. Where Maven cannot resolve the goal, it says why, and the fetch fails with that.
      */
-    private boolean aggregates(MavenSession session, String task) {
+    private boolean aggregates(MavenSession session, String task) throws Exception {
+        MojoDescriptor mojo = mojos.getMojoDescriptor(task, session, session.getTopLevelProject());
+        return mojo.isAggregator() || !mojo.isProjectRequired();
+    }
+
+    /**
+     * Checks the goals of the command line as Maven runs them ({@link Resolution#named}), and fails as Maven
+     * would where Maven cannot say whether a goal aggregates: with what Maven said, never as a refusal.
+     */
+    static void goals(java.util.List<String> goals, MavenProject top, MavenProject current,
+                      java.util.List<MavenProject> projects,
+                      java.util.function.BiFunction<String, MavenProject, Resolution.Prefixed> prefixes,
+                      Resolution.Aggregates aggregates, java.io.File pom) throws MavenExecutionException {
         try {
-            MojoDescriptor mojo = mojos.getMojoDescriptor(task, session, session.getTopLevelProject());
-            return mojo.isAggregator() || !mojo.isProjectRequired();
-        } catch (Exception unresolved) {
-            return false;
+            Resolution.named(goals, top, current, projects, prefixes, task -> {
+                try {
+                    return aggregates.test(task);
+                } catch (Exception maven) {
+                    throw new Unresolved(maven);
+                }
+            });
+        } catch (Resolution.Refused e) {
+            throw new MavenExecutionException(e.getMessage(), pom);
+        } catch (Unresolved e) {
+            throw new MavenExecutionException(e.getCause().getMessage(), e.getCause());
+        }
+    }
+
+    /** What Maven said where it could not resolve a goal, carried out of {@link Resolution#named}. */
+    private static final class Unresolved extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        Unresolved(Exception maven) {
+            super(maven);
         }
     }
 
@@ -96,8 +124,9 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
             // Maven 3.9 resolves a prefix, as it calculates a task's segment, with the current project: the first.
             MavenProject current = runtime.getMavenVersion().startsWith("3.") && !session.getProjects().isEmpty()
                     ? session.getProjects().get(0) : null;
-            Resolution.named(session.getGoals(), top, current, session.getProjects(),
-                    (prefix, project) -> prefixed(session, prefix, project), task -> aggregates(session, task));
+            goals(session.getGoals(), top, current, session.getProjects(),
+                    (prefix, project) -> prefixed(session, prefix, project), task -> aggregates(session, task),
+                    top == null ? null : top.getFile());
         } catch (Resolution.Refused e) {
             throw new MavenExecutionException(e.getMessage(),
                     session.getTopLevelProject() == null ? null : session.getTopLevelProject().getFile());
