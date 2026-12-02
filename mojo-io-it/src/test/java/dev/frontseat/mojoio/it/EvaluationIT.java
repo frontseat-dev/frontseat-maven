@@ -137,12 +137,19 @@ class EvaluationIT {
     /**
      * Failsafe runs integration tests with its integration-test goal, which is asked for its provider as
      * Surefire's test goal is; its verify goal runs no test, and is asked for none. A project with
-     * failsafe is resolved, and an offline build of what was fetched runs its integration tests. The
+     * Failsafe, at a version other than its Surefire's, is resolved with Failsafe's own provider, and an
+     * offline build of what was fetched runs its integration tests. The
      * control, Surefire's provider, is {@link #theTestProviderFetchedIsTheOneSurefirePicks}.
      */
     @Test
     void theProviderFailsafeRunsIntegrationTestsWithIsFetched() throws Exception {
         MavenBuild online = MavenBuild.checkout("it-hooks", "failsafe", "online");
+        // Failsafe at a version of its own, so that its provider is no Surefire's.
+        Path pom = online.dir().resolve("pom.xml");
+        Files.writeString(pom, Files.readString(pom).replace(
+                "<artifactId>maven-failsafe-plugin</artifactId>\n        <version>3.5.2</version>",
+                "<artifactId>maven-failsafe-plugin</artifactId>\n        <version>3.5.3</version>"));
+        assertTrue(Files.readString(pom).contains("<version>3.5.3</version>"));
         Path fetched = online.dir().resolveSibling("fetched");
         MavenBuild.deleteTree(fetched);
         MavenBuild.Result resolved = online.runAllowingFailure("verify", "-Dmojoio.resolve=true",
@@ -150,9 +157,11 @@ class EvaluationIT {
         assertEquals(0, resolved.exitCode(), resolved.log());
         JsonNode project = project(JSON.readTree(online.dir().resolve("graph.json").toFile()),
                 "com.example.samples:it-hooks");
-        JsonNode provider = resolved(project, "org.apache.maven.surefire:surefire-junit-platform:jar:3.5.2");
+        JsonNode provider = resolved(project, "org.apache.maven.surefire:surefire-junit-platform:jar:3.5.3");
         assertEquals("test-provider", provider.get("for").asText());
+        assertEquals("org.apache.maven.plugins:maven-failsafe-plugin", provider.get("via").asText());
         MavenBuild offline = MavenBuild.checkout("it-hooks", "failsafe", "offline");
+        Files.writeString(offline.dir().resolve("pom.xml"), Files.readString(pom));
         Path own = offline.dir().resolveSibling("offline-repository");
         MavenBuild.deleteTree(own);
         MavenBuild.Result built = offline.run("-o", "verify",
