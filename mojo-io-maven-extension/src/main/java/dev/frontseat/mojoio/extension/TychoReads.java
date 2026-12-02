@@ -26,8 +26,9 @@ import org.apache.maven.project.MavenProject;
  *       annotations, Declarative Services' among them.</li>
  * </ul>
  *
- * <p>Tycho is reached by name, not compiled against: a build without Tycho asks it nothing. A Tycho
- * that cannot be asked so is refused by name, since a fetch that left what it reads out would claim
+ * <p>Tycho is reached by name, through the project's realm, where its build extension is, not compiled
+ * against: a project without Tycho there asks it nothing. A Tycho that cannot be asked so is refused by
+ * name, since a fetch that left what it reads out would claim
  * to hold a build it does not.
  */
 final class TychoReads {
@@ -37,15 +38,24 @@ final class TychoReads {
 
     private TychoReads() {}
 
-    static void fetch(MavenSession session, MavenProject project) {
-        Object manager;
+    static void fetch(org.codehaus.plexus.PlexusContainer container, MavenSession session, MavenProject project) {
+        // Tycho is a build extension: its classes are in the project's realm, or the project is not
+        // one Tycho builds.
+        ClassLoader realm = project.getClassRealm();
+        Class<?> managerType;
         try {
-            manager = session.getContainer().lookup(MANAGER);
-        } catch (Exception notTycho) {
+            managerType = realm == null ? null : realm.loadClass(MANAGER);
+        } catch (ClassNotFoundException notTycho) {
+            managerType = null;
+        }
+        if (managerType == null) {
             return;
         }
+        ClassLoader before = Thread.currentThread().getContextClassLoader();
+        Thread.currentThread().setContextClassLoader(realm);
         try {
-            ClassLoader tycho = manager.getClass().getClassLoader();
+            ClassLoader tycho = managerType.getClassLoader();
+            Object manager = container.lookup(managerType);
             Optional<?> artifacts = (Optional<?>) manager.getClass()
                     .getMethod("getDependencyArtifacts", MavenProject.class).invoke(manager, project);
             if (artifacts.isPresent()) {
@@ -61,7 +71,7 @@ final class TychoReads {
                     }
                 }
             }
-            Object helper = session.getContainer().lookup(HELPER);
+            Object helper = container.lookup(Class.forName(HELPER, false, tycho));
             Class<?> contributor = Class.forName("org.eclipse.tycho.classpath.ClasspathContributor", false, tycho);
             Method entries = contributor.getMethod("getAdditionalClasspathEntries", MavenProject.class, String.class);
             Method locations = Class.forName("org.eclipse.tycho.ClasspathEntry", false, tycho).getMethod("getLocations");
@@ -91,6 +101,8 @@ final class TychoReads {
             throw refused(project, e.getCause());
         } catch (ReflectiveOperationException | org.codehaus.plexus.component.repository.exception.ComponentLookupException e) {
             throw refused(project, e);
+        } finally {
+            Thread.currentThread().setContextClassLoader(before);
         }
     }
 

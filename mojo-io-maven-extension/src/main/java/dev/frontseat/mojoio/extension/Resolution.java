@@ -83,14 +83,18 @@ public class Resolution {
     private final org.apache.maven.plugin.MavenPluginManager pluginManager;
     private final org.apache.maven.lifecycle.internal.LifecycleDependencyResolver lifecycle;
     private final org.apache.maven.execution.scope.internal.MojoExecutionScope scope;
+    /** Where Tycho's components are looked up: a session of Maven 4 holds no container. */
+    private final org.codehaus.plexus.PlexusContainer container;
 
     @Inject
     public Resolution(RepositorySystem system, ProjectDependenciesResolver projects, PluginDependenciesResolver plugins,
                       org.apache.maven.plugin.BuildPluginManager buildPlugins,
                       org.apache.maven.plugin.MavenPluginManager pluginManager,
                       org.apache.maven.lifecycle.internal.LifecycleDependencyResolver lifecycle,
-                      org.apache.maven.execution.scope.internal.MojoExecutionScope scope) {
+                      org.apache.maven.execution.scope.internal.MojoExecutionScope scope,
+                      org.codehaus.plexus.PlexusContainer container) {
         this.scope = scope;
+        this.container = container;
         this.buildPlugins = buildPlugins;
         this.system = system;
         this.projects = projects;
@@ -243,7 +247,7 @@ public class Resolution {
             }
         }
         // What Tycho downloads while it builds the project, which Maven's resolver is not asked for.
-        TychoReads.fetch(session, project);
+        TychoReads.fetch(container, session, project);
         return new ArrayList<>(found.entries.values());
     }
 
