@@ -242,6 +242,8 @@ public class Resolution {
                 }
             }
         }
+        // What Tycho downloads while it builds the project, which Maven's resolver is not asked for.
+        TychoReads.fetch(session, project);
         return new ArrayList<>(found.entries.values());
     }
 

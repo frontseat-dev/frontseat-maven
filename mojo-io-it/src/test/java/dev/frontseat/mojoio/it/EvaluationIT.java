@@ -172,27 +172,36 @@ class EvaluationIT {
 
     /**
      * Two fetches of the same POMs leave the same bytes: of Maven's resolver, which writes when it asked
-     * and that a lookup failed, and of Tycho's HTTP cache, which writes when each answer came. An offline
-     * build of what was fetched is built, Tycho's from its cache as it was left. The control: Maven's
-     * resolver itself writes the date into each {@code _remote.repositories}, which the fetch takes out.
+     * and that a lookup failed, and of Tycho's HTTP cache, which writes when each answer came. A fetch
+     * holds what Tycho reads while it builds, beyond what Maven's resolver resolves: the bundles of its
+     * target platform from p2 (tycho-p2 requires one), with their sources and the framework's fragments,
+     * and the specification packages Tycho puts on a bundle's classpath (OSGi's annotations), so an
+     * offline build of what was fetched is built with nothing missing. The control: Maven's resolver
+     * itself writes the date into each {@code _remote.repositories}, which the fetch takes out.
      */
     @Test
     void twoFetchesOfTheSamePomsLeaveTheSameBytes() throws Exception {
-        for (String project : List.of(PROJECT, "tycho-bundles")) {
+        for (String project : List.of(PROJECT, "tycho-bundles", "tycho-p2")) {
             Map<String, String> first = fetched(project, "first");
             Map<String, String> second = fetched(project, "second");
             assertEquals(first, second, project);
             assertTrue(first.keySet().stream().anyMatch(f -> f.endsWith("_remote.repositories")), project);
             assertTrue(first.keySet().stream().noneMatch(f -> f.endsWith(".lastUpdated")
-                    || f.endsWith("resolver-status.properties") || f.startsWith(".meta/prefixes-")
-                    || Path.of(f).getFileName().toString().startsWith("maven-metadata-")), project);
+                    || f.endsWith("resolver-status.properties") || f.startsWith(".meta/prefixes-")), project);
         }
-        Path repository = Path.of(System.getProperty("mojoio.it.work")).resolve("same-bytes").resolve("tycho-bundles-first-repository");
-        assertTrue(Files.isDirectory(repository.resolve(".cache/tycho")), "Tycho's cache is among what is fetched");
-        MavenBuild offline = MavenBuild.checkout("tycho-bundles", "same-bytes", "tycho-offline");
-        MavenBuild.Result built = offline.run("-o", "verify", "-Declipse.p2.mirrors=false",
-                "-Dmaven.repo.local=" + repository);
-        assertTrue(built.log().contains("Tests run: 1, Failures: 0"), built.log());
+        Path work = Path.of(System.getProperty("mojoio.it.work")).resolve("same-bytes");
+        Map<String, String> p2 = files(work.resolve("tycho-p2-first-repository"));
+        assertTrue(p2.keySet().stream().anyMatch(f -> f.contains("org.eclipse.equinox.common.source") && f.endsWith(".jar")),
+                "a bundle of the p2 repository is fetched with its source: " + p2.keySet());
+        assertTrue(p2.keySet().stream().anyMatch(f -> f.startsWith(".cache/tycho/") && f.endsWith(".headers")),
+                "Tycho's cache is among what is fetched: " + p2.keySet());
+        for (String project : List.of("tycho-bundles", "tycho-p2")) {
+            MavenBuild offline = MavenBuild.checkout(project, "same-bytes", project + "-offline");
+            MavenBuild.Result built = offline.run("-o", "verify", "-Declipse.p2.mirrors=false",
+                    "-Dmaven.repo.local=" + work.resolve(project + "-first-repository"));
+            assertTrue(built.log().contains("Tests run: 1, Failures: 0"), built.log());
+            assertFalse(built.log().contains("classpath might be incomplete"), project + "\n" + built.log());
+        }
 
         // The control: what the resolver writes, as it writes it.
         MavenBuild plain = MavenBuild.checkout(PROJECT, "same-bytes", "plain");
@@ -213,6 +222,11 @@ class EvaluationIT {
         MavenBuild.deleteTree(repository);
         online.run("verify", "-Dmojoio.resolve=true", "-Dmojoio.graph.output=graph.json", "-Declipse.p2.mirrors=false",
                 "-Dmaven.repo.local=" + repository);
+        return files(repository);
+    }
+
+    /** Each file of {@code repository}, by its path in it, with its sha256. */
+    private static Map<String, String> files(Path repository) throws Exception {
         Map<String, String> out = new TreeMap<>();
         try (Stream<Path> files = Files.walk(repository)) {
             for (Path f : files.filter(Files::isRegularFile).toList()) {

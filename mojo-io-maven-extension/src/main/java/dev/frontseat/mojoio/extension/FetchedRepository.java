@@ -26,10 +26,12 @@ import org.apache.maven.execution.MavenSession;
  *       reads, without the date the resolver writes first, its entries sorted;</li>
  *   <li>{@code *.lastUpdated} and {@code resolver-status.properties} say when a repository was last
  *       asked, and that a lookup failed, which an offline build does not ask again: they are removed;</li>
- *   <li>a repository's {@code maven-metadata-<id>.xml} says what it held when it was asked, and
- *       {@code .meta/prefixes-<id>.txt} what a repository says it holds, by which the resolver filters
- *       what it asks of it: an offline build asks no repository, and reads neither, so they are removed
- *       (Tycho's index beside them, {@code .meta/p2-*}, is kept);</li>
+ *   <li>{@code .meta/prefixes-<id>.txt} says what a repository holds, by which the resolver filters
+ *       what it asks of it: an offline build asks no repository, so it is removed. Tycho's index beside
+ *       it, {@code .meta/p2-*.properties}, is kept, its lines sorted: Tycho writes them in the order it
+ *       fetched, and reads them as a set. A repository's {@code maven-metadata-<id>.xml} is kept as it
+ *       came: it is the repository's own file, and an offline build reads it to resolve a version
+ *       range, as Tycho does for the packages it adds to a bundle's classpath;</li>
  *   <li>a {@code .headers} file of Tycho's HTTP cache ({@code .cache/tycho}) keeps the response Tycho
  *       reads offline (its code, its last modification, its tag, where it was moved), without when it
  *       was fetched ({@code FILE-LAST_UPDATED}) and what is said of the answer rather than of the file:
@@ -94,10 +96,10 @@ final class FetchedRepository {
         Path relative = repository.relativize(file);
         try {
             if (name.endsWith(".lastUpdated") || name.equals("resolver-status.properties")
-                    || (name.startsWith("maven-metadata-") && !name.startsWith("maven-metadata-local."))
                     || (relative.startsWith(".meta") && name.startsWith("prefixes-"))) {
                 Files.deleteIfExists(file);
-            } else if (name.equals("_remote.repositories")) {
+            } else if (name.equals("_remote.repositories")
+                    || (relative.startsWith(".meta") && name.startsWith("p2-") && name.endsWith(".properties"))) {
                 rewrite(file, lines -> lines.stream().filter(l -> !l.startsWith("#")).sorted().toList());
             } else if (name.endsWith(".headers") && relative.startsWith(Path.of(".cache", "tycho"))) {
                 rewrite(file, lines -> lines.stream().filter(l -> !OF_THE_ANSWER.contains(key(l))).toList());

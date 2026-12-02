@@ -14,9 +14,10 @@ import org.junit.jupiter.api.io.TempDir;
 class FetchedRepositoryTest {
 
     /**
-     * What a repository says of when it was asked and what it held then is removed; which repository a
+     * What a repository says of when it was asked is removed; which repository a
      * file came from is kept without its date. The control: what an install writes of the repository
-     * itself ({@code maven-metadata-local.xml}), Tycho's index and the files fetched are left as they are.
+     * itself ({@code maven-metadata-local.xml}), a repository's own metadata and the files fetched are
+     * left as they are, and Tycho's index is kept, in one order.
      */
     @Test
     void whatSaysWhenARepositoryWasAskedIsTakenOut(@TempDir Path repository) throws Exception {
@@ -29,16 +30,18 @@ class FetchedRepositoryTest {
         Files.createDirectories(repository.resolve(".meta"));
         Files.writeString(repository.resolve(".meta/prefixes-central.txt"), "/org");
         Files.writeString(repository.resolve(".meta/prefixes-central.txt.sha1"), "0");
-        Files.writeString(repository.resolve(".meta/p2-artifacts.properties"), "index");
+        Files.writeString(repository.resolve(".meta/p2-artifacts.properties"), "p2.osgi.bundle:b:1\np2.osgi.bundle:a:1\n");
 
         FetchedRepository.normalize(repository);
 
         assertEquals("a.jar>central=\nb.jar>central=\n", Files.readString(artifact.resolve("_remote.repositories")));
         assertEquals("jar", Files.readString(artifact.resolve("a-1.0.jar")));
         assertTrue(Files.isRegularFile(repository.resolve("org/example/a/maven-metadata-local.xml")));
-        assertEquals("index", Files.readString(repository.resolve(".meta/p2-artifacts.properties")), "Tycho's index");
+        assertEquals("p2.osgi.bundle:a:1\np2.osgi.bundle:b:1\n", Files.readString(repository.resolve(".meta/p2-artifacts.properties")),
+                "Tycho's index, in one order");
         assertFalse(Files.exists(artifact.resolve("a-1.0.pom.lastUpdated")));
-        assertFalse(Files.exists(repository.resolve("org/example/a/maven-metadata-central.xml")));
+        assertEquals("<lastUpdated>1</lastUpdated>", Files.readString(repository.resolve("org/example/a/maven-metadata-central.xml")),
+                "a repository's own metadata, as it came");
         assertFalse(Files.exists(repository.resolve(".meta/prefixes-central.txt")));
         assertFalse(Files.exists(repository.resolve(".meta/prefixes-central.txt.sha1")));
         try (Stream<Path> files = Files.walk(repository)) {
