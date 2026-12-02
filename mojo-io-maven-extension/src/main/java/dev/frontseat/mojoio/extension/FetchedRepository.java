@@ -33,7 +33,8 @@ import org.apache.maven.execution.MavenSession;
  *   <li>a {@code .headers} file of Tycho's HTTP cache ({@code .cache/tycho}) keeps the response Tycho
  *       reads offline (its code, its last modification, its tag, where it was moved), without when it
  *       was fetched ({@code FILE-LAST_UPDATED}) and what is said of the answer rather than of the file:
- *       its date, its age and when it expires.</li>
+ *       its date, its age and when it expires;</li>
+ *   <li>the locks Maven's resolver 2 takes ({@code .locks}), and every directory left empty, are removed.</li>
  * </ul>
  *
  * <p>Only a repository of the fetch's own is made so ({@link #own}): one a person or other builds share
@@ -47,26 +48,71 @@ final class FetchedRepository {
     private FetchedRepository() {}
 
     /**
-     * The repository the fetch named for itself ({@code -Dmaven.repo.local}), or {@code null} where it named
-     * none, or named the one Maven uses by default ({@code ~/.m2/repository}), which is shared.
+     * The local repository the fetch fills, as Maven's resolver has it (by {@code -Dmaven.repo.local} or
+     * settings' {@code <localRepository>}), or {@code null} where it is the one Maven uses by default
+     * ({@code ~/.m2/repository}), which is shared. Both are compared as they really are, links followed.
      */
     static Path own(MavenSession session) {
-        String named = session.getUserProperties().getProperty("maven.repo.local",
-                session.getSystemProperties().getProperty("maven.repo.local"));
-        if (named == null || named.isBlank()) {
-            return null;
+        return own(session.getRepositorySession().getLocalRepository().getBasedir().toPath(),
+                Path.of(System.getProperty("user.home"), ".m2", "repository"));
+    }
+
+    /** {@code repository}, really, or {@code null} where it really is {@code shared}. */
+    static Path own(Path repository, Path shared) {
+        Path real = real(repository);
+        return real.equals(real(shared)) ? null : real;
+    }
+
+    /** Where {@code path} really is: its nearest part that is there with its links followed, and the rest. */
+    private static Path real(Path path) {
+        Path absolute = path.toAbsolutePath().normalize();
+        Path there = absolute;
+        while (there != null && !Files.exists(there)) {
+            there = there.getParent();
         }
-        Path repository = Path.of(named).toAbsolutePath().normalize();
-        Path shared = Path.of(System.getProperty("user.home"), ".m2", "repository").toAbsolutePath().normalize();
-        return repository.equals(shared) ? null : repository;
+        if (there == null) {
+            return absolute;
+        }
+        try {
+            return there.toRealPath().resolve(there.relativize(absolute)).normalize();
+        } catch (IOException e) {
+            throw new UncheckedIOException("[mojo-io] where the local repository " + path + " is could not be read: "
+                    + e.getMessage(), e);
+        }
     }
 
     static void normalize(Path repository) {
-        if (!Files.isDirectory(repository)) {
-            return;
-        }
         try {
+            if (!Files.isDirectory(repository)) {
+                throw new NoSuchFileException(repository.toString(), null, "no directory was left there");
+            }
             Files.walkFileTree(repository, new SimpleFileVisitor<>() {
+                @Override
+                public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
+                    if (dir.equals(repository.resolve(".locks"))) {
+                        delete(dir);
+                        return FileVisitResult.SKIP_SUBTREE;
+                    }
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult postVisitDirectory(Path dir, IOException e) throws IOException {
+                    if (e != null && !(e instanceof NoSuchFileException)) {
+                        throw e;
+                    }
+                    if (!dir.equals(repository)) {
+                        try (java.util.stream.Stream<Path> left = Files.list(dir)) {
+                            if (left.findAny().isEmpty()) {
+                                Files.deleteIfExists(dir);
+                            }
+                        } catch (NoSuchFileException gone) {
+                            // removed while the repository was walked
+                        }
+                    }
+                    return FileVisitResult.CONTINUE;
+                }
+
                 @Override
                 public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
                     if (attrs.isRegularFile()) {
@@ -105,6 +151,23 @@ final class FetchedRepository {
         } catch (NoSuchFileException gone) {
             // removed while the repository was walked: nothing of it is left to make the same
         }
+    }
+
+    /** Deletes {@code dir} and all beneath it, following no link. */
+    private static void delete(Path dir) throws IOException {
+        Files.walkFileTree(dir, new SimpleFileVisitor<>() {
+            @Override
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+                Files.deleteIfExists(file);
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult postVisitDirectory(Path d, IOException e) throws IOException {
+                Files.deleteIfExists(d);
+                return FileVisitResult.CONTINUE;
+            }
+        });
     }
 
     /** Writes {@code file} again, whole: beside it first, then moved over it, so no reader sees it half written. */
