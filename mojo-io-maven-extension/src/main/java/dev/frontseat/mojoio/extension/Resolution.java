@@ -187,10 +187,14 @@ public class Resolution {
 
     /**
      * Resolves what {@code project}'s build reads and lists it, refusing what floats. {@code evaluate}
-     * evaluates an expression of a mojo's configuration, as the mojo would see it.
+     * evaluates an expression of a mojo's configuration, as the mojo would see it; {@code skipped} are the
+     * executions skipped as the build is configured.
      */
     public List<Object> resolve(MavenSession session, MavenProject project, List<MojoExecution> executions,
-                                Set<String> reactor, Map<MojoExecution, Function<String, Object>> evaluate) {
+                                Set<String> reactor, Map<MojoExecution, Function<String, Object>> evaluate,
+                                Set<MojoExecution> skipped) {
+        // What Tycho's goals resolve as they run, which no fetch is told of: refused before anything is fetched.
+        TychoReads.refuseGoals(project, executions, skipped, evaluate);
         RepositorySystemSession repo = session.getRepositorySession();
         String id = project.getGroupId() + ":" + project.getArtifactId();
         Found found = new Found(repo, reactor, id);

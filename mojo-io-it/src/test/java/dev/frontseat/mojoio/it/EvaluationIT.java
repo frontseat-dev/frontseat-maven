@@ -236,6 +236,96 @@ class EvaluationIT {
         return out;
     }
 
+    /**
+     * What Tycho reads that a fetch cannot hold is refused by name, one fetch made online and each other
+     * offline, from a copy of what it left:
+     * <ul>
+     *   <li>a Tycho goal that resolves, as it runs, what no fetch is told of, before anything is fetched
+     *       for its project: here the OSGi runtime tycho-surefire's plugin-test runs the tests in;</li>
+     *   <li>a package Tycho adds to a bundle's classpath that it could not resolve, which Tycho itself
+     *       only warns of: here the versioning annotations it adds to every bundle, taken out of the
+     *       repository.</li>
+     * </ul>
+     * The controls: the same goal skipped is fetched, online, and fetched again offline from all it left.
+     */
+    @Test
+    void whatTychoReadsThatAFetchCannotHoldIsRefusedByName() throws Exception {
+        MavenBuild online = tychoTest("online", true);
+        Path fetched = online.dir().resolveSibling("fetched");
+        MavenBuild.deleteTree(fetched);
+        MavenBuild.Result made = online.run("verify", "-Dmojoio.resolve=true", "-Dmojoio.graph.output=graph.json",
+                "-Dmaven.repo.local=" + fetched);
+        assertFalse(made.log().contains("[mojo-io] REFUSED"), made.log());
+
+        MavenBuild goal = tychoTest("goal", false);
+        MavenBuild.Result runtime = goal.runAllowingFailure("-o", "verify", "-Dmojoio.resolve=true",
+                "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + copy(fetched, goal.dir().resolveSibling("goal-repository")));
+        assertNotEquals(0, runtime.exitCode(), runtime.log());
+        assertTrue(runtime.log().contains("[mojo-io] REFUSED tycho-goal:"), runtime.log());
+        assertTrue(runtime.log().contains("tycho-surefire-plugin:plugin-test"), runtime.log());
+
+        MavenBuild without = tychoTest("without", true);
+        Path missing = copy(fetched, without.dir().resolveSibling("without-repository"));
+        MavenBuild.deleteTree(missing.resolve("org/osgi/org.osgi.annotation.versioning"));
+        MavenBuild.Result unresolved = without.runAllowingFailure("-o", "verify", "-Dmojoio.resolve=true",
+                "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + missing);
+        assertNotEquals(0, unresolved.exitCode(), unresolved.log());
+        assertTrue(unresolved.log().contains("[mojo-io] REFUSED tycho:"), unresolved.log());
+        assertTrue(unresolved.log().contains("org.osgi.annotation.versioning"), unresolved.log());
+
+        MavenBuild again = tychoTest("again", true);
+        MavenBuild.Result whole = again.run("-o", "verify", "-Dmojoio.resolve=true", "-Dmojoio.graph.output=graph.json",
+                "-Dmaven.repo.local=" + copy(fetched, again.dir().resolveSibling("again-repository")));
+        assertFalse(whole.log().contains("[mojo-io] REFUSED"), whole.log());
+    }
+
+    /**
+     * tycho-bundles with tycho-surefire's plugin-test bound in its first bundle, skipped or not, and
+     * without its p2 repository, which neither bundle requires anything of.
+     */
+    private static MavenBuild tychoTest(String which, boolean skip) throws Exception {
+        MavenBuild build = MavenBuild.checkout("tycho-bundles", "tycho-refused", which);
+        Path parent = build.dir().resolve("pom.xml");
+        String root = Files.readString(parent);
+        assertTrue(root.contains("<repositories>"), root);
+        Files.writeString(parent, root.substring(0, root.indexOf("  <repositories>"))
+                + root.substring(root.indexOf("</repositories>") + "</repositories>\n".length()));
+        Path pom = build.dir().resolve("greeting/pom.xml");
+        String greeting = Files.readString(pom);
+        assertTrue(greeting.contains("</project>"), greeting);
+        Files.writeString(pom, greeting.replace("</project>", """
+                  <build>
+                    <plugins>
+                      <plugin>
+                        <groupId>org.eclipse.tycho</groupId>
+                        <artifactId>tycho-surefire-plugin</artifactId>
+                        <version>5.0.1</version>
+                        <configuration><skip>%s</skip></configuration>
+                        <executions><execution><id>runtime</id><goals><goal>plugin-test</goal></goals></execution></executions>
+                      </plugin>
+                    </plugins>
+                  </build>
+                </project>
+                """.formatted(skip)));
+        return build;
+    }
+
+    /** A copy of {@code source} at {@code target}, made anew. */
+    private static Path copy(Path source, Path target) throws Exception {
+        MavenBuild.deleteTree(target);
+        try (Stream<Path> files = Files.walk(source)) {
+            for (Path f : files.toList()) {
+                Path to = target.resolve(source.relativize(f).toString());
+                if (Files.isDirectory(f)) {
+                    Files.createDirectories(to);
+                } else {
+                    Files.copy(f, to);
+                }
+            }
+        }
+        return target;
+    }
+
     /** A version that floats is refused by name when resolving, before anything is fetched for it. */
     @Test
     void aVersionThatFloatsIsRefusedByName() {

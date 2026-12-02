@@ -38,8 +38,19 @@ before anything is fetched for them, what no fetch can hold:
 | `snapshot` | A SNAPSHOT from outside the reactor. |
 | `unversioned-plugin` | A plugin, or an annotation processor, the project names with no version. |
 | `test-provider` | A Surefire or failsafe that cannot be asked which provider it runs the tests with. |
+| `shared-repository` | A fetch into `~/.m2/repository`, as it really is, links followed: name a repository of the fetch's own, by `-Dmaven.repo.local` or settings' `<localRepository>`. |
+| `tycho-version` | A project Tycho below 4.0.6 builds: it cannot be asked what it downloads. |
+| `tycho-goal` | A Tycho goal, not skipped, that resolves as it runs what no fetch is told of: tycho-surefire's `test`, `plugin-test` and `bnd-test`, p2-director's `materialize-products` and `director`, `eclipse-run`, `eclipse-build`, apitools' `verify`, `mirror-target-platform`, p2-extras' `mirror` and `compare-version-with-baselines`, and a baseline (`p2-metadata`'s `baselineRepositories`, tycho-baseline's `verify` with `baselines`). |
+| `tycho` | What Tycho could not fetch, or could not resolve of what it adds to a bundle's classpath (a specification package, an implicit dependency of a target definition), which Tycho itself only warns of. |
 
 Each is printed as `[mojo-io] REFUSED <reason>: …`.
+
+Of a project Tycho builds, the fetch asks Tycho what it downloads as it builds: the bundles of the
+target platform from p2, with their sources and fragments, and what its classpath contributors add to a
+bundle's classpath. It turns p2's mirrors off (`eclipse.p2.mirrors=false`), so that what is fetched
+comes from the repository named and its bytes are the same each time. Not held: Tycho adds some packages
+by a range of its own (OSGi's annotations `[1,2)`, Declarative Services' specification), and the version
+it picks is whichever its repositories hold when the fetch asks: the bytes of those picks follow upstream.
 
 ## Content
 

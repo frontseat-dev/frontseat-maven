@@ -137,10 +137,15 @@ public class TaskGraphCollector {
         // Whether a mojo before this one may set a property when the build runs: one nobody declares.
         boolean undeclaredBefore = false;
         Map<MojoExecution, java.util.function.Function<String, Object>> evaluators = new java.util.HashMap<>();
+        Set<MojoExecution> skipped = new java.util.HashSet<>();
         for (MojoExecution m : executions) {
             Map<String, Object> e = execution(session, project, m, normalizer);
             ExecutionContext context = new ExecutionContext(session, project, m, normalizer);
-            e.put("skip", skip(context, undeclaredBefore));
+            Boolean skip = skip(context, undeclaredBefore);
+            e.put("skip", skip);
+            if (Boolean.TRUE.equals(skip)) {
+                skipped.add(m);
+            }
             evaluators.put(m, expression -> {
                 try {
                     return context.evaluateExpression(expression);
@@ -160,7 +165,7 @@ public class TaskGraphCollector {
         p.put("executions", list);
         if (MojoIoConfig.from(session).resolve()) {
             try {
-                p.put("resolved", resolution.resolve(session, project, executions, reactor, evaluators));
+                p.put("resolved", resolution.resolve(session, project, executions, reactor, evaluators, skipped));
             } catch (RuntimeException ex) {
                 throw new org.apache.maven.lifecycle.LifecycleExecutionException(ex.getMessage(), ex);
             }
