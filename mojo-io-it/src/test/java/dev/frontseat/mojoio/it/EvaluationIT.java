@@ -184,7 +184,8 @@ class EvaluationIT {
             assertEquals(first, second, project);
             assertTrue(first.keySet().stream().anyMatch(f -> f.endsWith("_remote.repositories")), project);
             assertTrue(first.keySet().stream().noneMatch(f -> f.endsWith(".lastUpdated")
-                    || f.endsWith("resolver-status.properties")), project);
+                    || f.endsWith("resolver-status.properties") || f.startsWith(".meta/prefixes-")
+                    || Path.of(f).getFileName().toString().startsWith("maven-metadata-")), project);
         }
         Path repository = Path.of(System.getProperty("mojoio.it.work")).resolve("same-bytes").resolve("tycho-bundles-first-repository");
         assertTrue(Files.isDirectory(repository.resolve(".cache/tycho")), "Tycho's cache is among what is fetched");
@@ -230,16 +231,47 @@ class EvaluationIT {
         refused("refused-unversioned-plugin", "unversioned-plugin");
         // The control: the same artifacts at exact versions are resolved.
         MavenBuild exact = MavenBuild.checkout("exact-versions", "refused", "exact");
-        MavenBuild.Result result = exact.run("verify", "-Dmojoio.resolve=true", "-Dmojoio.graph.output=graph.json");
+        MavenBuild.Result result = exact.run("verify", "-Dmojoio.resolve=true", "-Dmojoio.graph.output=graph.json",
+                "-Dmaven.repo.local=" + repository(exact));
         assertFalse(result.log().contains("[mojo-io] REFUSED"), result.log());
+    }
+
+    /**
+     * A fetch into the repository a person and other builds share is refused by name, before anything is
+     * resolved: it would take out of it what they keep of when to ask again. The control: the same fetch
+     * into a repository of its own is made, above.
+     */
+    @Test
+    void aFetchIntoTheSharedRepositoryIsRefusedByName() throws Exception {
+        MavenBuild build = MavenBuild.checkout("exact-versions", "refused", "shared");
+        Path shared = Path.of(System.getProperty("user.home"), ".m2", "repository");
+        Path marker = shared.resolve("dev/frontseat/mojoio/it/untouched/resolver-status.properties");
+        Files.createDirectories(marker.getParent());
+        Files.writeString(marker, "kept\n");
+        try {
+            MavenBuild.Result result = build.runAllowingFailure("verify", "-Dmojoio.resolve=true",
+                    "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + shared);
+            assertNotEquals(0, result.exitCode(), result.log());
+            assertTrue(result.log().contains("[mojo-io] REFUSED shared-repository:"), result.log());
+            assertTrue(Files.isRegularFile(marker), "what the shared repository keeps is left in it");
+        } finally {
+            MavenBuild.deleteTree(marker.getParent());
+        }
     }
 
     private static void refused(String project, String reason) {
         MavenBuild build = MavenBuild.checkout(project, "refused", project);
         MavenBuild.Result result = build.runAllowingFailure("verify", "-Dmojoio.resolve=true",
-                "-Dmojoio.graph.output=graph.json");
+                "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + repository(build));
         assertNotEquals(0, result.exitCode(), result.log());
         assertTrue(result.log().contains("[mojo-io] REFUSED " + reason + ":"), project + "\n" + result.log());
+    }
+
+    /** An empty repository of the fetch's own, beside its checkout. */
+    private static Path repository(MavenBuild build) {
+        Path repository = build.dir().resolveSibling(build.dir().getFileName() + "-repository");
+        MavenBuild.deleteTree(repository);
+        return repository;
     }
 
     private static JsonNode project(JsonNode graph, String id) {
