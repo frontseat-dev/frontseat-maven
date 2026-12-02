@@ -78,21 +78,55 @@ class ResolutionTest {
         };
 
         Resolution.Refused prefix = assertThrows(Resolution.Refused.class,
-                () -> Resolution.named(List.of("verify", "versions:display-dependency-updates"), List.of(project), fromRepository));
+                () -> Resolution.named(List.of("verify", "versions:display-dependency-updates"), project, null, List.of(project), fromRepository, task -> false));
         assertTrue(prefix.getMessage().startsWith("[mojo-io] REFUSED plugin-prefix:"), prefix.getMessage());
         assertThrows(Resolution.Refused.class,
-                () -> Resolution.named(List.of("versions:2.18.0:help@x"), List.of(project), fromRepository));
+                () -> Resolution.named(List.of("versions:2.18.0:help@x"), project, null, List.of(project), fromRepository, task -> false));
         Resolution.Refused unversioned = assertThrows(Resolution.Refused.class, () -> Resolution.named(
-                List.of("org.codehaus.mojo:versions-maven-plugin:help"), List.of(project), fromRepository));
+                List.of("org.codehaus.mojo:versions-maven-plugin:help"), project, null, List.of(project), fromRepository, task -> false));
         assertTrue(unversioned.getMessage().startsWith("[mojo-io] REFUSED unversioned-plugin:"), unversioned.getMessage());
         // A prefix Maven finds among the project's plugins, of a plugin the project does not version.
-        assertThrows(Resolution.Refused.class, () -> Resolution.named(List.of("managed:run"), List.of(project), fromRepository));
-        assertDoesNotThrow(() -> Resolution.named(List.of("managed:1.0:run"), List.of(project), fromRepository));
+        assertThrows(Resolution.Refused.class, () -> Resolution.named(List.of("managed:run"), project, null, List.of(project), fromRepository, task -> false));
+        assertDoesNotThrow(() -> Resolution.named(List.of("managed:1.0:run"), project, null, List.of(project), fromRepository, task -> false));
 
         assertDoesNotThrow(() -> Resolution.named(List.of("clean", "verify", "before:verify", "after:verify",
                 "surefire:test", "surefire:test@x", "surefire:3.5.2:test",
                 "org.apache.maven.plugins:maven-surefire-plugin:test",
-                "org.codehaus.mojo:versions-maven-plugin:2.18.0:help"), List.of(project), fromRepository));
+                "org.codehaus.mojo:versions-maven-plugin:2.18.0:help"), project, null, List.of(project), fromRepository, task -> false));
+    }
+
+    /**
+     * A goal is checked as Maven runs it: in the top-level project, and, where it does not aggregate, in
+     * each project of the session; an aggregating goal is not asked of a module that would read a
+     * repository's metadata for it. Whether a goal aggregates is asked only once the top-level project's
+     * checks have passed, so that a refused goal is never resolved. The current project, where Maven
+     * resolves a prefix with it, is checked for the prefix too.
+     */
+    @Test
+    void aGoalIsCheckedInEachProjectMavenRunsItIn() {
+        MavenProject root = project();
+        Plugin versions = new Plugin();
+        versions.setGroupId("org.codehaus.mojo");
+        versions.setArtifactId("versions-maven-plugin");
+        versions.setVersion("2.25.3");
+        root.getBuild().addPlugin(versions);
+        MavenProject module = project();
+        BiFunction<String, MavenProject, Resolution.Prefixed> prefixes = (prefix, p) -> prefix.equals("versions")
+                ? new Resolution.Prefixed("org.codehaus.mojo", "versions-maven-plugin", p != root) : null;
+        java.util.function.Predicate<String> aggregates = task -> task.startsWith("versions:set");
+
+        assertDoesNotThrow(() -> Resolution.named(List.of("versions:set"), root, root, List.of(root, module),
+                prefixes, aggregates));
+        Resolution.Refused refused = assertThrows(Resolution.Refused.class, () -> Resolution.named(
+                List.of("versions:display-dependency-updates"), root, root, List.of(root, module), prefixes, aggregates));
+        assertTrue(refused.getMessage().startsWith("[mojo-io] REFUSED plugin-prefix:"), refused.getMessage());
+
+        // Refused in the top-level project, before anything asks whether it aggregates.
+        assertThrows(Resolution.Refused.class, () -> Resolution.named(List.of("versions:set"), module, null,
+                List.of(module), prefixes, task -> { throw new AssertionError("asked whether " + task + " aggregates"); }));
+        // The current project, which Maven 3.9 resolves the prefix with.
+        assertThrows(Resolution.Refused.class, () -> Resolution.named(List.of("versions:set"), root, module,
+                List.of(module, root), prefixes, aggregates));
     }
 
     /** A project that versions surefire, in its build, and nothing else. */

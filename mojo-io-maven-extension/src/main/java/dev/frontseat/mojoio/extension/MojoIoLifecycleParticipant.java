@@ -6,6 +6,9 @@ import javax.inject.Singleton;
 import org.apache.maven.AbstractMavenLifecycleParticipant;
 import org.apache.maven.MavenExecutionException;
 import org.apache.maven.execution.MavenSession;
+import org.apache.maven.lifecycle.internal.MojoDescriptorCreator;
+import org.apache.maven.plugin.descriptor.MojoDescriptor;
+import org.apache.maven.rtinfo.RuntimeInformation;
 import org.apache.maven.plugin.prefix.DefaultPluginPrefixRequest;
 import org.apache.maven.plugin.prefix.NoPluginFoundForPrefixException;
 import org.apache.maven.plugin.prefix.PluginPrefixResolver;
@@ -28,6 +31,8 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
     private final TaskGraphCollector graph;
     private final MojoIoExecutionStrategy strategy;
     private final PluginPrefixResolver prefixes;
+    private final MojoDescriptorCreator mojos;
+    private final RuntimeInformation runtime;
 
     /**
      * The plugin Maven resolves {@code prefix} to, for {@code project}, as it does for a goal of the command
@@ -46,10 +51,27 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
         }
     }
 
+    /**
+     * Whether Maven runs {@code task} once, in the top-level project, as it decides it when it calculates
+     * the task's segment ({@code DefaultLifecycleTaskSegmentCalculator}): its mojo aggregates or needs no
+     * project. A goal Maven cannot resolve is taken to run in every project; Maven fails on it.
+     */
+    private boolean aggregates(MavenSession session, String task) {
+        try {
+            MojoDescriptor mojo = mojos.getMojoDescriptor(task, session, session.getTopLevelProject());
+            return mojo.isAggregator() || !mojo.isProjectRequired();
+        } catch (Exception unresolved) {
+            return false;
+        }
+    }
+
     @Inject
     public MojoIoLifecycleParticipant(TaskGraphCollector graph, MojoIoExecutionStrategy strategy,
-                                      PluginPrefixResolver prefixes) {
+                                      PluginPrefixResolver prefixes, MojoDescriptorCreator mojos,
+                                      RuntimeInformation runtime) {
         this.prefixes = prefixes;
+        this.mojos = mojos;
+        this.runtime = runtime;
         this.graph = graph;
         this.strategy = strategy;
     }
@@ -70,7 +92,12 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
                     session.getTopLevelProject() == null ? null : session.getTopLevelProject().getFile());
         }
         try {
-            Resolution.named(session.getGoals(), session.getProjects(), (prefix, project) -> prefixed(session, prefix, project));
+            MavenProject top = session.getTopLevelProject();
+            // Maven 3.9 resolves a prefix, as it calculates a task's segment, with the current project: the first.
+            MavenProject current = runtime.getMavenVersion().startsWith("3.") && !session.getProjects().isEmpty()
+                    ? session.getProjects().get(0) : null;
+            Resolution.named(session.getGoals(), top, current, session.getProjects(),
+                    (prefix, project) -> prefixed(session, prefix, project), task -> aggregates(session, task));
         } catch (Resolution.Refused e) {
             throw new MavenExecutionException(e.getMessage(),
                     session.getTopLevelProject() == null ? null : session.getTopLevelProject().getFile());
