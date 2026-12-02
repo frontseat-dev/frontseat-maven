@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import org.apache.maven.MavenExecutionException;
 import org.apache.maven.execution.MavenSession;
 
 /**
@@ -52,19 +53,19 @@ final class FetchedRepository {
      * settings' {@code <localRepository>}), or {@code null} where it is the one Maven uses by default
      * ({@code ~/.m2/repository}), which is shared. Both are compared as they really are, links followed.
      */
-    static Path own(MavenSession session) {
+    static Path own(MavenSession session) throws MavenExecutionException {
         return own(session.getRepositorySession().getLocalRepository().getBasedir().toPath(),
                 Path.of(System.getProperty("user.home"), ".m2", "repository"));
     }
 
     /** {@code repository}, really, or {@code null} where it really is {@code shared}. */
-    static Path own(Path repository, Path shared) {
+    static Path own(Path repository, Path shared) throws MavenExecutionException {
         Path real = real(repository);
         return real.equals(real(shared)) ? null : real;
     }
 
     /** Where {@code path} really is: its nearest part that is there with its links followed, and the rest. */
-    private static Path real(Path path) {
+    private static Path real(Path path) throws MavenExecutionException {
         Path absolute = path.toAbsolutePath().normalize();
         Path there = absolute;
         while (there != null && !Files.exists(there)) {
@@ -76,7 +77,7 @@ final class FetchedRepository {
         try {
             return there.toRealPath().resolve(there.relativize(absolute)).normalize();
         } catch (IOException e) {
-            throw new UncheckedIOException("[mojo-io] where the local repository " + path + " is could not be read: "
+            throw new MavenExecutionException("[mojo-io] where the local repository " + path + " is could not be read: "
                     + e.getMessage(), e);
         }
     }
