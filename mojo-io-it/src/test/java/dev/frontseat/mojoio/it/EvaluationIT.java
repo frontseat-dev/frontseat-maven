@@ -58,6 +58,35 @@ class EvaluationIT {
     }
 
     /**
+     * Failsafe's integration tests skipped by {@code skipITs} say they are skipped. The control: with
+     * nothing set, they are not. The server the project starts before them is taken out, since a mojo
+     * nobody declared, run before, leaves whether they are skipped to the build.
+     */
+    @Test
+    void anIntegrationTestSkippedBySkipITsSaysItIsSkipped() throws Exception {
+        MavenBuild build = MavenBuild.checkout("it-hooks", "skip-its", "a");
+        Path pom = build.dir().resolve("pom.xml");
+        String xml = Files.readString(pom);
+        int server = xml.lastIndexOf("<plugin>", xml.indexOf("<artifactId>exec-maven-plugin</artifactId>"));
+        Files.writeString(pom, xml.substring(0, server) + xml.substring(xml.indexOf("</plugin>", server) + "</plugin>".length()));
+        assertFalse(Files.readString(pom).contains("exec-maven-plugin"));
+        build.run("verify", "-DskipITs", "-Dmojoio.graph.output=graph.json");
+        assertEquals("true", failsafe(JSON.readTree(build.dir().resolve("graph.json").toFile())).get("skip").asText());
+        build.run("verify", "-Dmojoio.graph.output=graph.json");
+        assertEquals("false", failsafe(JSON.readTree(build.dir().resolve("graph.json").toFile())).get("skip").asText());
+    }
+
+    private static JsonNode failsafe(JsonNode graph) {
+        for (JsonNode e : project(graph, "com.example.samples:it-hooks").get("executions")) {
+            if (e.get("plugin").asText().equals("org.apache.maven.plugins:maven-failsafe-plugin")
+                    && e.get("goal").asText().equals("integration-test")) {
+                return e;
+            }
+        }
+        throw new AssertionError("no failsafe integration-test in " + graph);
+    }
+
+    /**
      * Resolving online writes every artifact each project's build resolves, with the repository it came
      * from and its sha256, and leaves in the local repository all that an offline build then reads: the
      * test provider surefire resolves only when tests run among it. The control: the graph alone, which
