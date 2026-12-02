@@ -9,8 +9,9 @@ import org.apache.maven.execution.MavenSession;
 import org.apache.maven.project.MavenProject;
 
 /**
- * At the end of the session: writes the task graph (dry run), and checks that a build restricted with
- * {@code mojoio.only} really built the projects it names.
+ * At the end of the session: makes what a fetch left the same each time ({@link FetchedRepository}), writes
+ * the task graph (dry run), and checks that a build restricted with {@code mojoio.only} really built the
+ * projects it names.
  */
 @Named("mojo-io")
 @Singleton
@@ -50,6 +51,13 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
         MojoIoConfig config = MojoIoConfig.from(session);
         if (!config.enabled()) {
             return;
+        }
+        if (config.resolve() && session.getRepositorySession() != null) {
+            try {
+                FetchedRepository.normalize(session.getRepositorySession().getLocalRepository().getBasedir().toPath());
+            } catch (java.io.UncheckedIOException e) {
+                throw new MavenExecutionException(e.getMessage(), e.getCause());
+            }
         }
         if (config.graphOutput() != null) {
             graph.write(session, config.graphOutputs(), config.granularity());
