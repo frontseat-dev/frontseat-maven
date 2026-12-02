@@ -141,6 +141,9 @@ public class TaskGraphCollector {
             Map<String, Object> e = execution(session, project, m, normalizer);
             ExecutionContext context = new ExecutionContext(session, project, m, normalizer);
             e.put("skip", skip(context, undeclaredBefore));
+            if (Resolution.isTestRunner(m)) {
+                e.put("dependenciesToScan", scanned(context, undeclaredBefore));
+            }
             evaluators.put(m, expression -> {
                 try {
                     return context.evaluateExpression(expression);
@@ -238,6 +241,46 @@ public class TaskGraphCollector {
             }
         }
         return unknown ? null : false;
+    }
+
+    /**
+     * The dependencies a test runner scans for tests ({@code dependenciesToScan}), as the build is
+     * configured: each as written, none where nothing names one, and {@code null} where nobody can say
+     * (the plugin has no such parameter, its value cannot be evaluated, or it reads a property a mojo
+     * before it, which nobody declared, may set when the build runs).
+     */
+    static List<String> scanned(ExecutionContext context, boolean undeclaredBefore) {
+        org.apache.maven.plugin.descriptor.MojoDescriptor descriptor = context.execution().getMojoDescriptor();
+        if (descriptor == null || descriptor.getParameterMap() == null
+                || !descriptor.getParameterMap().containsKey("dependenciesToScan")) {
+            return null;
+        }
+        org.codehaus.plexus.util.xml.Xpp3Dom node = context.parameterNode("dependenciesToScan");
+        if (node == null) {
+            return List.of();
+        }
+        String written = String.valueOf(node.getValue()) + String.valueOf(node.getAttribute("default-value"));
+        if (written.contains("${") && undeclaredBefore) {
+            return null;
+        }
+        Object value;
+        try {
+            value = context.evaluate(node);
+        } catch (NotCacheableException e) {
+            return null;
+        }
+        List<String> out = new ArrayList<>();
+        for (Object each : value instanceof List<?> list ? list : java.util.Collections.singletonList(value)) {
+            if (each == null) {
+                continue;
+            }
+            for (String named : String.valueOf(each).split(",")) {
+                if (!named.isBlank()) {
+                    out.add(named.trim());
+                }
+            }
+        }
+        return out;
     }
 
     /** Reactor projects other than {@code project} named by coordinates in its build plugins' configuration. */

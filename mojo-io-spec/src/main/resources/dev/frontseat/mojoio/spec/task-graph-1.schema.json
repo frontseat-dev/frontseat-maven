@@ -80,6 +80,7 @@
         "declaredBy": { "type": ["string", "null"], "description": "Source of the plugin-io declaration (project file, plugin jar, built-in), null if undeclared." },
         "cacheable": { "type": "boolean" },
         "reason": { "type": ["string", "null"], "description": "Why the execution is not cacheable." },
+        "dependenciesToScan": { "type": ["array", "null"], "items": { "type": "string" }, "description": "Surefire's test and failsafe's integration-test alone: the dependencies the execution scans for tests (dependenciesToScan), as the build is configured, from wherever Maven takes it; empty where none is named, null where nobody can say (the plugin has no such parameter, its value cannot be evaluated, or a mojo before it that nobody declared may set the property it reads)." },
         "inputs": { "type": "array", "items": { "$ref": "#/$defs/input" } },
         "outputs": { "type": "array", "items": { "$ref": "#/$defs/output" } },
         "ignoredWrites": { "type": "array", "items": { "type": "string" }, "description": "Ant patterns, relative to the project build directory, of bookkeeping files the execution or Maven writes (e.g. maven-status/**, maven-archiver/**, consumer-*.pom). Not outputs; exclude them from observed outputs." },

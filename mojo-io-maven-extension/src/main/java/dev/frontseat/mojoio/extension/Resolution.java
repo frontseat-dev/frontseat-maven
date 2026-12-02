@@ -539,7 +539,7 @@ public class Resolution {
      * A mojo that runs tests: Surefire's test goal and Failsafe's integration-test goal. Failsafe's verify
      * goal reads the reports the other left, and runs none.
      */
-    private static boolean isTestRunner(MojoExecution m) {
+    static boolean isTestRunner(MojoExecution m) {
         return m.getGroupId().equals("org.apache.maven.plugins")
                 && (m.getArtifactId().equals("maven-surefire-plugin") && m.getGoal().equals("test")
                         || m.getArtifactId().equals("maven-failsafe-plugin") && m.getGoal().equals("integration-test"));

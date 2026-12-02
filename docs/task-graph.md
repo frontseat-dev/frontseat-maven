@@ -89,6 +89,9 @@ Maven line that fetched, or read the fetch as `maven.repo.local.tail`, which eit
       "cacheable": true, "reason": null,
       "skip": false,                       // true: a switch (skip, skipTests, …) skips it as configured;
                                            // null: a mojo nobody declares runs before it and may set one
+      "dependenciesToScan": [],            // surefire's test and failsafe's integration-test alone: the
+                                           // dependencies it scans for tests, as configured; null where
+                                           // nobody can say (no such parameter, or a mojo before it may set it)
       "inputs": [
         { "name": "compileSourceRoots", "kind": "files", "paths": ["{projectRoot}/src/main/java"], "includes": [], "excludes": [] },
         { "name": "compilePath", "kind": "classpath", "scope": "compile" }

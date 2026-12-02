@@ -58,6 +58,31 @@ class EvaluationIT {
     }
 
     /**
+     * A test execution says the dependencies it scans for tests ({@code dependenciesToScan}) as the build
+     * is configured, from wherever Maven takes it: none with nothing set, those a property names on the
+     * command line, and those {@code .mvn/maven.config} names, which no POM says; where a mojo before it may
+     * set the property when the build runs, nobody can say.
+     */
+    @Test
+    void aTestExecutionSaysTheDependenciesItScansForTests() throws Exception {
+        MavenBuild build = MavenBuild.checkout(PROJECT, "scan", "a");
+        build.run("verify", "-Dmojoio.graph.output=graph.json");
+        JsonNode none = surefire(JSON.readTree(build.dir().resolve("graph.json").toFile()), "lib");
+        assertTrue(none.has("dependenciesToScan"), none.toString());
+        assertTrue(none.get("dependenciesToScan").isArray() && none.get("dependenciesToScan").isEmpty(), none.toString());
+        assertTrue(surefire(JSON.readTree(build.dir().resolve("graph.json").toFile()), "skipped-at-runtime")
+                .get("dependenciesToScan").isNull(), "a property an earlier mojo may set decides it");
+        build.run("verify", "-Dmojoio.graph.output=graph.json", "-DdependenciesToScan=com.example:tests, com.example:more");
+        JsonNode named = surefire(JSON.readTree(build.dir().resolve("graph.json").toFile()), "lib");
+        assertEquals("[\"com.example:tests\",\"com.example:more\"]", named.get("dependenciesToScan").toString());
+        Files.createDirectories(build.dir().resolve(".mvn"));
+        Files.writeString(build.dir().resolve(".mvn/maven.config"), "-DdependenciesToScan=com.example:tests\n");
+        build.run("verify", "-Dmojoio.graph.output=graph.json");
+        JsonNode configured = surefire(JSON.readTree(build.dir().resolve("graph.json").toFile()), "lib");
+        assertEquals("[\"com.example:tests\"]", configured.get("dependenciesToScan").toString());
+    }
+
+    /**
      * Failsafe's integration tests skipped by {@code skipITs} say they are skipped. The control: with
      * nothing set, they are not. The server the project starts before them is taken out, since a mojo
      * nobody declared, run before, leaves whether they are skipped to the build.
