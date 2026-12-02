@@ -9,6 +9,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.function.BiPredicate;
+import org.apache.maven.model.Build;
+import org.apache.maven.model.Model;
+import org.apache.maven.model.Plugin;
+import org.apache.maven.project.MavenProject;
 import org.eclipse.aether.artifact.Artifact;
 import org.eclipse.aether.artifact.DefaultArtifact;
 import org.eclipse.aether.repository.RemoteRepository;
@@ -50,20 +55,45 @@ class ResolutionTest {
     }
 
     /**
-     * A goal named by a plugin's prefix is refused in a fetch by name: Maven reads the prefix from what a
-     * repository lists of a group's plugins, which follows upstream. The controls: a phase, and a goal
-     * named by its plugin's coordinates, with an execution or without one.
+     * A goal is refused where Maven would take its plugin from a repository's metadata: a prefix Maven
+     * finds in no plugin of a project but in what a repository lists of a group ({@code plugin-prefix}),
+     * with a version or without; and {@code groupId:artifactId:goal} of a plugin a project does not
+     * version ({@code unversioned-plugin}). The controls: a phase, Maven 4's {@code before:} and
+     * {@code after:} phases, a prefix of a plugin a project declares, full coordinates, and
+     * {@code groupId:artifactId:goal} of a plugin every project versions.
      */
     @Test
-    void aGoalNamedByItsPluginsPrefixIsRefusedInAFetch() {
-        Resolution.Refused refused = assertThrows(Resolution.Refused.class,
-                () -> Resolution.unprefixed(List.of("verify", "spotless:check")));
-        assertTrue(refused.getMessage().startsWith("[mojo-io] REFUSED plugin-prefix:"), refused.getMessage());
-        assertTrue(refused.getMessage().contains("spotless:check"), refused.getMessage());
-        assertThrows(Resolution.Refused.class, () -> Resolution.unprefixed(List.of("spotless:check@format")));
-        assertDoesNotThrow(() -> Resolution.unprefixed(List.of("clean", "verify",
-                "com.diffplug.spotless:spotless-maven-plugin:2.44.0:check",
-                "com.diffplug.spotless:spotless-maven-plugin:2.44.0:check@format",
-                "org.apache.maven.plugins:maven-surefire-plugin:test")));
+    void aGoalIsRefusedWhereMavenWouldTakeItsPluginFromARepository() {
+        MavenProject project = project();
+        BiPredicate<String, MavenProject> fromRepository = (prefix, p) -> prefix.equals("versions");
+
+        Resolution.Refused prefix = assertThrows(Resolution.Refused.class,
+                () -> Resolution.named(List.of("verify", "versions:display-dependency-updates"), List.of(project), fromRepository));
+        assertTrue(prefix.getMessage().startsWith("[mojo-io] REFUSED plugin-prefix:"), prefix.getMessage());
+        assertThrows(Resolution.Refused.class,
+                () -> Resolution.named(List.of("versions:2.18.0:help@x"), List.of(project), fromRepository));
+        Resolution.Refused unversioned = assertThrows(Resolution.Refused.class, () -> Resolution.named(
+                List.of("org.codehaus.mojo:versions-maven-plugin:help"), List.of(project), fromRepository));
+        assertTrue(unversioned.getMessage().startsWith("[mojo-io] REFUSED unversioned-plugin:"), unversioned.getMessage());
+
+        assertDoesNotThrow(() -> Resolution.named(List.of("clean", "verify", "before:verify", "after:verify",
+                "surefire:test", "surefire:test@x", "surefire:3.5.2:test",
+                "org.apache.maven.plugins:maven-surefire-plugin:test",
+                "org.codehaus.mojo:versions-maven-plugin:2.18.0:help"), List.of(project), fromRepository));
+    }
+
+    /** A project that versions surefire, in its build, and nothing else. */
+    private static MavenProject project() {
+        Model model = new Model();
+        model.setGroupId("com.example");
+        model.setArtifactId("app");
+        model.setVersion("1.0");
+        Build build = new Build();
+        Plugin surefire = new Plugin();
+        surefire.setArtifactId("maven-surefire-plugin");
+        surefire.setVersion("3.5.2");
+        build.addPlugin(surefire);
+        model.setBuild(build);
+        return new MavenProject(model);
     }
 }

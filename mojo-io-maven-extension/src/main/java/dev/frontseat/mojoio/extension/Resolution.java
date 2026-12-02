@@ -426,20 +426,56 @@ public class Resolution {
     }
 
     /**
-     * Refuses a goal of {@code goals} named by its plugin's prefix ({@code prefix:goal}): Maven reads the
-     * prefix from what a repository lists of a group's plugins ({@code <groupId>/maven-metadata-<id>.xml}),
-     * which changes as the group's plugins do, so a fetch does not keep it.
+     * Refuses a goal of {@code goals} whose plugin Maven would take, for a project of {@code projects}, from
+     * what a repository's metadata says, which follows upstream and which a fetch does not keep, as Maven
+     * reads a goal ({@code MojoDescriptorCreator}):
+     * <ul>
+     *   <li>a plugin named by its prefix ({@code prefix:goal}, {@code prefix:version:goal}, where the first
+     *       part has no dot), where Maven finds the prefix not among a project's plugins but in what a
+     *       repository lists of a group's plugins ({@code fromRepository}): {@code plugin-prefix};</li>
+     *   <li>{@code groupId:artifactId:goal} of a plugin a project does not version, whose version Maven takes
+     *       from a repository's metadata: {@code unversioned-plugin}.</li>
+     * </ul>
+     * A phase, Maven 4's {@code before:} and {@code after:} phases among them, and a goal of four parts, are
+     * not refused.
      */
-    static void unprefixed(List<String> goals) {
-        for (String goal : goals) {
-            String mojo = goal.contains("@") ? goal.substring(0, goal.indexOf('@')) : goal;
-            if (mojo.split(":", -1).length == 2) {
-                throw new Refused("plugin-prefix", goal + " names its plugin by a prefix, which Maven reads from what "
-                        + "a repository lists of a group's plugins, as it lists them when asked: a fetch does not keep "
-                        + "that list, and an offline build could not read it. Name the plugin by its coordinates, "
-                        + "groupId:artifactId:version:goal.");
+    static void named(List<String> goals, List<MavenProject> projects,
+                      java.util.function.BiPredicate<String, MavenProject> fromRepository) {
+        for (String task : goals) {
+            if (task.indexOf(':') < 0 || task.startsWith("before:") || task.startsWith("after:")) {
+                continue;
+            }
+            String[] parts = java.util.Arrays.stream(task.split(":")).filter(p -> !p.isEmpty()).toArray(String[]::new);
+            if (parts.length >= 4) {
+                continue;
+            }
+            for (MavenProject project : projects) {
+                if (parts.length == 3 && parts[0].contains(".")) {
+                    if (!versions(project, parts[0], parts[1])) {
+                        throw new Refused("unversioned-plugin", task + " names the plugin " + parts[0] + ":" + parts[1]
+                                + ", which " + project.getGroupId() + ":" + project.getArtifactId() + " does not version, "
+                                + "so Maven would use whichever is latest when it is asked. Name its version, "
+                                + "groupId:artifactId:version:goal, or give it one in the project.");
+                    }
+                } else if (fromRepository.test(parts[0], project)) {
+                    throw new Refused("plugin-prefix", task + " names its plugin by the prefix " + parts[0] + ", which "
+                            + "no plugin of " + project.getGroupId() + ":" + project.getArtifactId() + " has, so Maven "
+                            + "reads it from what a repository lists of a group's plugins, as it lists them when asked: "
+                            + "a fetch does not keep that list. Declare the plugin in the project, or name it by its "
+                            + "coordinates, groupId:artifactId:version:goal.");
+                }
             }
         }
+    }
+
+    /** Whether {@code project} gives the plugin a version, in its build or its plugin management. */
+    private static boolean versions(MavenProject project, String groupId, String artifactId) {
+        List<Plugin> plugins = new ArrayList<>(project.getBuildPlugins());
+        if (project.getPluginManagement() != null) {
+            plugins.addAll(project.getPluginManagement().getPlugins());
+        }
+        return plugins.stream().anyMatch(p -> groupId.equals(p.getGroupId()) && artifactId.equals(p.getArtifactId())
+                && p.getVersion() != null && !p.getVersion().isBlank());
     }
 
     private static Refused floating(String what, String where) {

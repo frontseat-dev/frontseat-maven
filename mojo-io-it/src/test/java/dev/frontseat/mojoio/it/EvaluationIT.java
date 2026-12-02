@@ -275,17 +275,27 @@ class EvaluationIT {
     }
 
     /**
-     * A fetch of a goal named by its plugin's prefix is refused by name, before anything is resolved: Maven
-     * reads a prefix from what a repository lists of a group's plugins, which a fetch does not keep. The
-     * control, above: the same project fetched by a phase.
+     * A fetch of a goal whose plugin Maven would take from a repository's metadata is refused by name,
+     * before anything is resolved: a prefix no plugin of the project has (Versions, of a group Maven looks
+     * in by default), and {@code groupId:artifactId:goal} of a plugin the project does not version. The
+     * control: a prefix of a plugin the project has (Surefire), which Maven finds in the project.
      */
     @Test
-    void aGoalNamedByItsPluginsPrefixIsRefusedInAFetch() {
+    void aGoalWhosePluginMavenWouldTakeFromARepositoryIsRefusedInAFetch() {
         MavenBuild build = MavenBuild.checkout("exact-versions", "refused", "prefix");
-        MavenBuild.Result result = build.runAllowingFailure("surefire:test", "-Dmojoio.resolve=true",
+        MavenBuild.Result prefix = build.runAllowingFailure("versions:help", "-Dmojoio.resolve=true",
                 "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + repository(build));
-        assertNotEquals(0, result.exitCode(), result.log());
-        assertTrue(result.log().contains("[mojo-io] REFUSED plugin-prefix: surefire:test"), result.log());
+        assertNotEquals(0, prefix.exitCode(), prefix.log());
+        assertTrue(prefix.log().contains("[mojo-io] REFUSED plugin-prefix: versions:help"), prefix.log());
+        MavenBuild.Result unversioned = build.runAllowingFailure("org.codehaus.mojo:versions-maven-plugin:help",
+                "-Dmojoio.resolve=true", "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + repository(build));
+        assertNotEquals(0, unversioned.exitCode(), unversioned.log());
+        assertTrue(unversioned.log().contains("[mojo-io] REFUSED unversioned-plugin: org.codehaus.mojo:versions-maven-plugin:help"),
+                unversioned.log());
+
+        MavenBuild.Result declared = build.run("test-compile", "surefire:test", "-Dmojoio.resolve=true",
+                "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + repository(build));
+        assertFalse(declared.log().contains("[mojo-io] REFUSED"), declared.log());
     }
 
     /**
