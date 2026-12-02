@@ -207,6 +207,44 @@ class ExternalBuildSystemIT {
         assertFalse(plain.contains("com.example.frontseat:lib:package"), plain.toString());
     }
 
+    /**
+     * The shaded jar replaces the main artifact by the phase its execution is bound to: bound to verify,
+     * app's compile waits for lib's verify, and compiles, task by task, against the shaded jar. The
+     * controls: an execution bound to none, and a shaded jar named otherwise than the build names it,
+     * replace nothing, and app's compile waits for lib's compile.
+     */
+    @Test
+    void aMainJarIsReplacedByThePhaseTheShadeExecutionIsBoundTo() throws Exception {
+        MavenBuild verify = MavenBuild.checkout("shaded-main", "shaded-phase", "verify");
+        shade(verify, "<phase>package</phase>", "<phase>verify</phase>");
+        List<ReferenceBuildSystem.Outcome> built = new ReferenceBuildSystem(verify, MavenBuild.emptyDir("shaded-phase", "bs"), "stage")
+                .build("verify");
+        assertTrue(built.stream().anyMatch(o -> o.task().equals("com.example.frontseat:app:compile")), built.toString());
+        List<String> late = compileDependsOn(verify, "com.example.frontseat:app");
+        assertTrue(late.contains("com.example.frontseat:lib:verify"), late.toString());
+
+        for (String[] keeps : List.of(new String[] {"<phase>package</phase>", "<phase>none</phase>"},
+                new String[] {"<shadedArtifactAttached>false</shadedArtifactAttached>",
+                        "<shadedArtifactAttached>false</shadedArtifactAttached><finalName>other</finalName>"})) {
+            MavenBuild plain = MavenBuild.checkout("shaded-main", "shaded-phase", "plain");
+            shade(plain, keeps[0], keeps[1]);
+            Path app = plain.dir().resolve("app/src/main/java/com/example/app/App.java");
+            Files.writeString(app, Files.readString(app).replace("shaded.org.apiguardian.api.API.class", "Object.class"));
+            plain.run("verify", "-Dmojoio.graph.output=graph.json", "-Dmojoio.graph.granularity=stage");
+            List<String> waits = compileDependsOn(plain, "com.example.frontseat:app");
+            assertTrue(waits.contains("com.example.frontseat:lib:compile"), keeps[1] + ": " + waits);
+            assertFalse(waits.stream().anyMatch(w -> w.equals("com.example.frontseat:lib:package")
+                    || w.equals("com.example.frontseat:lib:verify")), keeps[1] + ": " + waits);
+        }
+    }
+
+    private static void shade(MavenBuild build, String from, String to) throws IOException {
+        Path lib = build.dir().resolve("lib/pom.xml");
+        String pom = Files.readString(lib);
+        assertTrue(pom.contains(from), pom);
+        Files.writeString(lib, pom.replace(from, to));
+    }
+
     private static List<String> compileDependsOn(MavenBuild build, String project) throws IOException {
         List<String> out = new java.util.ArrayList<>();
         for (com.fasterxml.jackson.databind.JsonNode p : new com.fasterxml.jackson.databind.ObjectMapper()

@@ -119,6 +119,17 @@ final class LifecycleModel {
         return done;
     }
 
+    /** The later of two phases, the one more is done by; either may be {@code null}. */
+    String later(String a, String b) {
+        if (a == null) {
+            return b;
+        }
+        if (b == null) {
+            return a;
+        }
+        return doneBy(b).size() > doneBy(a).size() ? b : a;
+    }
+
     private boolean isDescendant(String name, String ancestor) {
         for (Phase p = phases.get(name); p != null && p.parent() != null; p = phases.get(p.parent())) {
             if (p.parent().equals(ancestor)) {

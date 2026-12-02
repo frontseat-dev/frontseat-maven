@@ -154,8 +154,12 @@ final class ReferenceBuildSystem {
                 queue.addAll(dependsOn.getOrDefault(t, List.of()));
             }
         }
-        for (String t : upstream) {
-            copyTree(outputs.get(t), sandbox);
+        // In the order the tasks ran, so that a file a later task wrote again (a jar the Shade plugin
+        // replaced) is the one it left.
+        for (Map.Entry<String, Path> t : outputs.entrySet()) {
+            if (upstream.contains(t.getKey())) {
+                copyTree(t.getValue(), sandbox);
+            }
         }
         return sandbox;
     }
