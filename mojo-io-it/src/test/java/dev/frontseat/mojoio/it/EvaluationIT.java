@@ -72,9 +72,14 @@ class EvaluationIT {
                 "-Dmaven.repo.local=" + fetched);
         JsonNode lib = project(JSON.readTree(online.dir().resolve("graph.json").toFile()), "com.example.evaluation:lib");
         JsonNode api = resolved(lib, "org.junit.jupiter:junit-jupiter-api:jar:5.11.4");
-        assertEquals("central", api.get("repository").get("id").asText());
-        assertEquals("https://repo.maven.apache.org/maven2", api.get("repository").get("url").asText());
         Path jar = fetched.resolve(api.get("path").asText());
+        // The repository the resolver recorded beside the jar: Central, or the mirror that stands in for it.
+        String id = api.get("repository").get("id").asText();
+        assertTrue(Files.readAllLines(jar.resolveSibling("_remote.repositories"))
+                .contains(jar.getFileName() + ">" + id + "="), id);
+        if (id.equals("central")) {
+            assertEquals("https://repo.maven.apache.org/maven2", api.get("repository").get("url").asText());
+        }
         assertEquals(sha256(jar), api.get("sha256").asText());
         assertEquals("test", api.get("scope").asText());
         // The compiler Maven binds by default, whichever its version is.
