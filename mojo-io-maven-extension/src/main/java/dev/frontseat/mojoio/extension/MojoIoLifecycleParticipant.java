@@ -42,7 +42,7 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
         if (FetchedRepository.own(session) == null) {
             throw new MavenExecutionException(new Resolution.Refused("shared-repository", "a fetch fills a local "
                     + "repository of its own, which it then makes the same each time, and was named none. Name "
-                    + "one with -Dmaven.repo.local, other than ~/.m2/repository.").getMessage(),
+                    + "one with -Dmaven.repo.local or settings' <localRepository>, other than ~/.m2/repository.").getMessage(),
                     session.getTopLevelProject() == null ? null : session.getTopLevelProject().getFile());
         }
         for (MavenProject project : session.getProjects()) {
@@ -62,7 +62,9 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
             return;
         }
         java.nio.file.Path own = config.resolve() ? FetchedRepository.own(session) : null;
-        if (own != null) {
+        // A fetch that failed has said why; what it left is not made anything.
+        boolean failed = session.getResult() != null && session.getResult().hasExceptions();
+        if (own != null && !failed) {
             try {
                 FetchedRepository.normalize(own);
             } catch (java.io.UncheckedIOException e) {
