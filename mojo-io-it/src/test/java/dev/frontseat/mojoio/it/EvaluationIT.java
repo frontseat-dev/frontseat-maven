@@ -11,6 +11,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -155,6 +159,57 @@ class EvaluationIT {
                 "-Dmaven.repo.local=" + own, "-Dmaven.repo.local.tail=" + fetched);
         assertTrue(Files.isRegularFile(offline.dir().resolve("target/failsafe-reports/TEST-sample.hooks.ServerIT.xml")),
                 built.log());
+    }
+
+    /**
+     * Two fetches of the same POMs leave the same bytes: of Maven's resolver, which writes when it asked
+     * and that a lookup failed, and of Tycho's HTTP cache, which writes when each answer came. An offline
+     * build of what was fetched is built, Tycho's from its cache as it was left. The control: Maven's
+     * resolver itself writes the date into each {@code _remote.repositories}, which the fetch takes out.
+     */
+    @Test
+    void twoFetchesOfTheSamePomsLeaveTheSameBytes() throws Exception {
+        for (String project : List.of(PROJECT, "tycho-bundles")) {
+            Map<String, String> first = fetched(project, "first");
+            Map<String, String> second = fetched(project, "second");
+            assertEquals(first, second, project);
+            assertTrue(first.keySet().stream().anyMatch(f -> f.endsWith("_remote.repositories")), project);
+            assertTrue(first.keySet().stream().noneMatch(f -> f.endsWith(".lastUpdated")
+                    || f.endsWith("resolver-status.properties")), project);
+        }
+        Path repository = Path.of(System.getProperty("mojoio.it.work")).resolve("same-bytes").resolve("tycho-bundles-first-repository");
+        assertTrue(Files.isDirectory(repository.resolve(".cache/tycho")), "Tycho's cache is among what is fetched");
+        MavenBuild offline = MavenBuild.checkout("tycho-bundles", "same-bytes", "tycho-offline");
+        MavenBuild.Result built = offline.run("-o", "verify", "-Declipse.p2.mirrors=false",
+                "-Dmaven.repo.local=" + repository);
+        assertTrue(built.log().contains("Tests run: 1, Failures: 0"), built.log());
+
+        // The control: what the resolver writes, as it writes it.
+        MavenBuild plain = MavenBuild.checkout(PROJECT, "same-bytes", "plain");
+        Path own = plain.dir().resolveSibling("plain-repository");
+        MavenBuild.deleteTree(own);
+        plain.run("verify", "-Dmaven.repo.local=" + own);
+        try (Stream<Path> files = Files.walk(own)) {
+            Path tracked = files.filter(f -> f.getFileName().toString().equals("_remote.repositories")).findFirst().orElseThrow();
+            assertTrue(Files.readString(tracked).lines().anyMatch(l -> l.startsWith("#") && !l.startsWith("#NOTE")),
+                    Files.readString(tracked));
+        }
+    }
+
+    /** Fetches {@code project} into a repository of its own, and answers each file of it with its sha256. */
+    private static Map<String, String> fetched(String project, String which) throws Exception {
+        MavenBuild online = MavenBuild.checkout(project, "same-bytes", project + "-" + which);
+        Path repository = online.dir().resolveSibling(project + "-" + which + "-repository");
+        MavenBuild.deleteTree(repository);
+        online.run("verify", "-Dmojoio.resolve=true", "-Dmojoio.graph.output=graph.json", "-Declipse.p2.mirrors=false",
+                "-Dmaven.repo.local=" + repository);
+        Map<String, String> out = new TreeMap<>();
+        try (Stream<Path> files = Files.walk(repository)) {
+            for (Path f : files.filter(Files::isRegularFile).toList()) {
+                out.put(repository.relativize(f).toString(), sha256(f));
+            }
+        }
+        return out;
     }
 
     /** A version that floats is refused by name when resolving, before anything is fetched for it. */
