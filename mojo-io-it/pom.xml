@@ -86,6 +86,8 @@
             <mojoio.it.projects>${project.basedir}/src/it/projects</mojoio.it.projects>
             <mojoio.it.work>${project.build.directory}/it</mojoio.it.work>
             <mojoio.it.localRepo>${settings.localRepository}</mojoio.it.localRepo>
+            <mojoio.it.mavenCoreVersion>${maven.version}</mojoio.it.mavenCoreVersion>
+            <mojoio.it.reactor>${project.basedir}/..</mojoio.it.reactor>
           </systemPropertyVariables>
         </configuration>
       </plugin>

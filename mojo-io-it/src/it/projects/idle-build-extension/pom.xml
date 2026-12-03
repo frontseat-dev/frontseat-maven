@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  mojo-io as a build extension of a POM (-Dmojoio.version), not a core extension: Maven does not hand its
+  event spy the build's result.
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>com.example.idle</groupId>
+  <artifactId>idle-build-extension</artifactId>
+  <version>1.0.0-SNAPSHOT</version>
+  <packaging>pom</packaging>
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>dev.frontseat.mojoio</groupId>
+        <artifactId>mojo-io-maven-extension</artifactId>
+        <version>${mojoio.version}</version>
+        <extensions>true</extensions>
+      </plugin>
+    </plugins>
+  </build>
+</project>

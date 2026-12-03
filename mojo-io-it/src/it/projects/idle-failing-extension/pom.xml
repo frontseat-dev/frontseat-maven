@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  A core extension whose lifecycle participant fails the build as the session ends, where it is told
-  -Didle.failAfterSession=true: a failure of Maven's that comes after mojo-io's own afterSessionEnd.
+  A core extension that fails a build after mojo-io has seen it end: its lifecycle participant as the
+  session ends, where told -Didle.failAfterSession=true, and its event spy as it is handed Maven's result,
+  where told -Didle.failInSpy=true. Built against the maven-core the reactor itself is built against
+  (-Dmaven.core.version), which is in the local repository already.
 -->
 <project xmlns="http://maven.apache.org/POM/4.0.0">
   <modelVersion>4.0.0</modelVersion>
@@ -16,7 +18,7 @@
     <dependency>
       <groupId>org.apache.maven</groupId>
       <artifactId>maven-core</artifactId>
-      <version>3.9.11</version>
+      <version>${maven.core.version}</version>
       <scope>provided</scope>
     </dependency>
     <dependency>
