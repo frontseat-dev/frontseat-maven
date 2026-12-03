@@ -21,8 +21,9 @@ import org.junit.jupiter.api.io.TempDir;
 class TestRunsTest {
 
     /**
-     * An execution nobody here knows, bound to a phase Maven runs tests in, is taken to have run tests, so
-     * the build is not idle. The control: one bound to another phase leaves the build idle.
+     * An execution nobody here knows, bound to a phase Maven runs tests in or named on the command line
+     * (bound to none), is taken to have run tests, so the build is not idle. The control: one bound to
+     * another phase leaves the build idle.
      */
     @Test
     void aRunnerNobodyKnowsInATestPhaseIsTakenToHaveRunTests() {
@@ -35,6 +36,9 @@ class TestRunsTest {
             TestRuns.after(tested, execution("org.scalatest", "scalatest-maven-plugin", "test", phase), null);
             assertFalse(TestRuns.idle(tested), phase);
         }
+        MavenSession named = session(new DefaultMavenExecutionRequest());
+        TestRuns.after(named, execution("org.codehaus.mojo", "exec-maven-plugin", "exec", null), null);
+        assertFalse(TestRuns.idle(named));
     }
 
     /** A Surefire whose reports cannot be read is taken to have run tests. */
@@ -57,20 +61,67 @@ class TestRunsTest {
     }
 
     /**
-     * The idle code is one of 2 to 255, refused by name otherwise and in mvnd's daemon, never repeated.
-     * The controls: 5 is taken, and a build told none has none.
+     * A Surefire that ran, whose directory holds a report that counts a test, ran tests, whenever the
+     * report was written; one its switches skipped ran none, whatever reports an earlier build left. The
+     * control: a directory of no report, or of reports that count none, ran none.
      */
     @Test
-    void anIdleCodeIsOneOf2To255AndNoneInMvnd() {
-        assertNull(TestRuns.exitCode(session(new DefaultMavenExecutionRequest()), false));
-        assertEquals(5, TestRuns.exitCode(told("5"), false));
+    void aTestExecutionRanTestsWhereItWasNotSkippedAndAReportCountsOne(@TempDir Path dir) throws Exception {
+        MojoExecution surefire = execution("org.apache.maven.plugins", "maven-surefire-plugin", "test", "test");
+        MavenSession empty = session(new DefaultMavenExecutionRequest());
+        TestRuns.after(empty, surefire, new TestRuns.Before(dir, false));
+        assertTrue(TestRuns.idle(empty));
+
+        Files.writeString(dir.resolve("TEST-none.xml"), "<testsuite name=\"a\" tests=\"0\"/>");
+        MavenSession none = session(new DefaultMavenExecutionRequest());
+        TestRuns.after(none, surefire, new TestRuns.Before(dir, false));
+        assertTrue(TestRuns.idle(none));
+
+        Files.writeString(dir.resolve("TEST-two.xml"), "<testsuite name=\"b\" tests=\"2\"/>");
+        MavenSession ran = session(new DefaultMavenExecutionRequest());
+        TestRuns.after(ran, surefire, new TestRuns.Before(dir, false));
+        assertFalse(TestRuns.idle(ran));
+
+        MavenSession skipped = session(new DefaultMavenExecutionRequest());
+        TestRuns.after(skipped, surefire, new TestRuns.Before(dir, true));
+        assertTrue(TestRuns.idle(skipped));
+    }
+
+    /**
+     * The idle code is one of 2 to 255, refused by name otherwise, in mvnd's daemon and outside Maven's
+     * command line, never repeated. The controls: 5 is taken on the command line, and a build told none
+     * has none anywhere.
+     */
+    @Test
+    void anIdleCodeIsOneOf2To255OnMavensCommandLineAlone() {
+        assertNull(TestRuns.exitCode(session(new DefaultMavenExecutionRequest()), false, true));
+        assertEquals(5, TestRuns.exitCode(told("5"), false, true));
         for (String code : new String[] {"0", "1", "256", "-3", "five"}) {
-            Resolution.Refused refused = assertThrows(Resolution.Refused.class, () -> TestRuns.exitCode(told(code), false));
+            Resolution.Refused refused = assertThrows(Resolution.Refused.class,
+                    () -> TestRuns.exitCode(told(code), false, true));
             assertTrue(refused.getMessage().startsWith("[mojo-io] REFUSED idle-exit-code:"), refused.getMessage());
         }
-        Resolution.Refused daemon = assertThrows(Resolution.Refused.class, () -> TestRuns.exitCode(told("5"), true));
+        Resolution.Refused daemon = assertThrows(Resolution.Refused.class, () -> TestRuns.exitCode(told("5"), true, false));
         assertTrue(daemon.getMessage().startsWith("[mojo-io] REFUSED idle-exit-in-mvnd:"), daemon.getMessage());
-        assertNull(TestRuns.exitCode(session(new DefaultMavenExecutionRequest()), true));
+        Resolution.Refused embedded = assertThrows(Resolution.Refused.class,
+                () -> TestRuns.exitCode(told("5"), false, false));
+        assertTrue(embedded.getMessage().startsWith("[mojo-io] REFUSED idle-exit-outside-command-line:"),
+                embedded.getMessage());
+        assertNull(TestRuns.exitCode(session(new DefaultMavenExecutionRequest()), true, false));
+    }
+
+    /**
+     * A build told the idle code where mojo-io's event spy is not told Maven's result (a build extension of
+     * a POM) is refused by name. The control: where it is told it, the code is served.
+     */
+    @Test
+    void anIdleCodeIsServedWhereMavenTellsMojoIoItsResult() {
+        Resolution.Refused unspied = assertThrows(Resolution.Refused.class,
+                () -> TestRuns.served(told("5"), false, true, false));
+        assertTrue(unspied.getMessage().startsWith("[mojo-io] REFUSED idle-exit-not-core-extension:"),
+                unspied.getMessage());
+        TestRuns.served(told("5"), false, true, true);
+        TestRuns.served(session(new DefaultMavenExecutionRequest()), false, true, false);
     }
 
     private static MavenSession told(String code) {

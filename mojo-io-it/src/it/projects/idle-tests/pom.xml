@@ -2,7 +2,8 @@
 <!--
   Whether a build ran a test, as it ran: modules whose tests come from where no test source directory
   says (a generated source root, a dependency scanned for tests by a property a mojo sets, by the command
-  line over a POM's list), beside modules that run none.
+  line over a POM's list), a module of Failsafe's integration tests, one of a passing test and one whose
+  Surefire writes no XML report, beside modules that run none.
 -->
 <project xmlns="http://maven.apache.org/POM/4.0.0">
   <modelVersion>4.0.0</modelVersion>
@@ -18,6 +19,9 @@
     <module>scanned</module>
     <module>unscanned</module>
     <module>listed</module>
+    <module>passing</module>
+    <module>integration</module>
+    <module>unreported</module>
   </modules>
   <properties>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
