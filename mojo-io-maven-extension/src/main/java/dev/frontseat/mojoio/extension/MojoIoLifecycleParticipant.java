@@ -105,11 +105,20 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
     }
 
     /**
-     * Resolving for a fetch: a repository the fetch does not name for itself, and a plugin with no version,
-     * are refused before anything is resolved.
+     * A build told to exit with a code of its own where it ran no test ({@code mojoio.idleExitCode}) is
+     * refused, before anything runs, where that cannot be done ({@link TestRuns#exitCode}).
+     *
+     * <p>Resolving for a fetch: a repository the fetch does not name for itself, and a plugin with no
+     * version, are refused before anything is resolved.
      */
     @Override
     public void afterProjectsRead(MavenSession session) throws MavenExecutionException {
+        try {
+            TestRuns.exitCode(session, System.getProperty("mvnd.id") != null, TestRuns.commandLine());
+        } catch (Resolution.Refused e) {
+            throw new MavenExecutionException(e.getMessage(),
+                    session.getTopLevelProject() == null ? null : session.getTopLevelProject().getFile());
+        }
         if (!MojoIoConfig.from(session).resolve()) {
             return;
         }
@@ -161,6 +170,13 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
             graph.write(session, config.graphOutputs(), config.granularity());
             return;
         }
+        selected(session, config);
+    }
+
+    /**
+     * Fails a build restricted with {@code mojoio.only} that did not really build the project it names.
+     */
+    private void selected(MavenSession session, MojoIoConfig config) throws MavenExecutionException {
         // A build system runs one task per invocation and caches what it leaves behind. If the build
         // ended without failing and without reaching a selected project, an empty result must not look
         // like success. Seen under mvnd: its builder has one cancel flag per daemon, set when a client
