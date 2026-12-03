@@ -49,27 +49,34 @@ final class TestRuns {
 
     private TestRuns() {}
 
-    /** A test execution about to run: the directory it writes its reports to, and whether its switches skip it. */
+    /**
+     * A test execution about to run: the directory it writes its reports to, {@code null} where they are
+     * no reports this reads, and whether its switches skip it.
+     */
     record Before(Path directory, boolean skipped) {}
 
     /**
-     * What a known test execution's report directory holds before it runs, or {@code null} where the
-     * execution is no test execution, or one whose reports cannot be read (it is counted as having run
-     * tests when it has run, see {@link #after}).
+     * A known test execution about to run: where it writes its reports and whether its switches skip it,
+     * as the build stands when it runs; {@code null} where it is no test execution, or one whose switches
+     * cannot be read (it is counted as having run tests when it has run, see {@link #after}).
      */
     static Before before(MavenSession session, MavenProject project, MojoExecution m) {
         if (!Resolution.isTestRunner(m)) {
             return null;
         }
-        Path directory = reports(session, project, m);
-        return directory == null ? null : new Before(directory,
-                Boolean.TRUE.equals(TaskGraphCollector.skip(new ExecutionContext(session, project, m, null), false)));
+        boolean skipped;
+        try {
+            skipped = Boolean.TRUE.equals(TaskGraphCollector.skip(new ExecutionContext(session, project, m, null), false));
+        } catch (RuntimeException unsaid) {
+            return null;
+        }
+        return new Before(reports(session, project, m), skipped);
     }
 
     /** Records what {@code m} ran, once it has run, from what its report directory held before. */
     static void after(MavenSession session, MojoExecution m, Before before) {
         if (Resolution.isTestRunner(m)) {
-            if (before == null || (!before.skipped() && counted(before.directory()))) {
+            if (before == null || (!before.skipped() && (before.directory() == null || counted(before.directory())))) {
                 RAN.put(session, true);
             }
         } else if (m.getLifecyclePhase() == null || TEST_PHASES.contains(m.getLifecyclePhase())) {
@@ -80,23 +87,44 @@ final class TestRuns {
     /** The property a build is told its idle exit code by. */
     static final String EXIT_CODE = "mojoio.idleExitCode";
 
-    /** The class Maven's command line runs as, which exits with what Maven returns to it. */
+    /** Classworlds' launcher, whose {@code main} exits the process with what Maven returns to it. */
     private static final String LAUNCHER = "org.codehaus.plexus.classworlds.launcher.Launcher";
 
+    /** Maven 4's command line, and the property by which its launcher runs another (mvnsh, mvnenc, mvnup). */
+    private static final String MAVEN_CLING = "org.apache.maven.cling.MavenCling";
+
     /**
-     * Whether this process is Maven's command line: the JVM was started at classworlds' launcher, as
-     * {@code bin/mvn} starts it, by what the JVM says it was started with ({@code sun.java.command}).
+     * Whether this thread runs Maven's command line, which exits the process with Maven's own code: called
+     * from classworlds' {@code Launcher.main} (directly, or through a wrapper's main in the same JVM), into
+     * Maven 3's {@code MavenCli.main} or Maven 4's {@code MavenCling.main} told to run itself
+     * ({@code maven.mainClass} unset or {@link #MAVEN_CLING}). Not an embedder that returns from Maven
+     * ({@code Launcher.mainWithExitCode}, {@code MavenCli.doMain}), mvnd's daemon, nor Maven 4's shell.
      */
     static boolean commandLine() {
-        String command = System.getProperty("sun.java.command", "");
-        return command.equals(LAUNCHER) || command.startsWith(LAUNCHER + " ");
+        return commandLine(Thread.currentThread().getStackTrace(), System.getProperty("maven.mainClass"));
+    }
+
+    static boolean commandLine(StackTraceElement[] stack, String mainClass) {
+        boolean launched = false;
+        boolean maven3 = false;
+        boolean maven4 = false;
+        for (StackTraceElement frame : stack) {
+            if (!"main".equals(frame.getMethodName())) {
+                continue;
+            }
+            launched |= LAUNCHER.equals(frame.getClassName());
+            maven3 |= "org.apache.maven.cli.MavenCli".equals(frame.getClassName());
+            maven4 |= MAVEN_CLING.equals(frame.getClassName());
+        }
+        return launched && (maven3 || (maven4 && (mainClass == null || MAVEN_CLING.equals(mainClass))));
     }
 
     /**
      * The code the build exits with where it ran no test ({@link #EXIT_CODE}), or {@code null} where it was
      * told none; refused by name where it is not one of 2 to 255 (0 is a build that passed, 1 one that
      * failed), in mvnd's daemon ({@code daemon}), whose process outlives the build, and anywhere else that
-     * is not Maven's command line ({@code commandLine}), whose process would be ended as it later exits.
+     * is not Maven's command line ({@code commandLine}, see {@link #commandLine()}), whose process would
+     * be given the code as it later exits.
      */
     static Integer exitCode(MavenSession session, boolean daemon, boolean commandLine) {
         String told = session.getUserProperties().getProperty(EXIT_CODE,
@@ -122,19 +150,6 @@ final class TestRuns {
         }
         throw new Resolution.Refused("idle-exit-code", EXIT_CODE + " is no code from 2 to 255 (0 is a build "
                 + "that passed, 1 one that failed, and no process exits with another).");
-    }
-
-    /**
-     * Refuses a build told an idle code ({@link #exitCode}) where it cannot be served, and where mojo-io's
-     * event spy is not told Maven's result ({@code spied}): Maven tells a core extension's spies alone
-     * ({@link IdleExit}).
-     */
-    static void served(MavenSession session, boolean daemon, boolean commandLine, boolean spied) {
-        if (exitCode(session, daemon, commandLine) != null && !spied) {
-            throw new Resolution.Refused("idle-exit-not-core-extension", EXIT_CODE + " is served where mojo-io "
-                    + "is a core extension (-Dmaven.ext.class.path or .mvn/extensions.xml), whose event spy Maven "
-                    + "tells its result; as a build extension of a POM it is not told it.");
-        }
     }
 
     /** Whether the build ran no test, as far as it was seen to. */

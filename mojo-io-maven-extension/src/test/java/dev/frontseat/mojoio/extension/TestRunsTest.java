@@ -111,17 +111,36 @@ class TestRunsTest {
     }
 
     /**
-     * A build told the idle code where mojo-io's event spy is not told Maven's result (a build extension of
-     * a POM) is refused by name. The control: where it is told it, the code is served.
+     * Maven's command line is classworlds' {@code Launcher.main} into Maven 3's {@code MavenCli.main} or
+     * Maven 4's {@code MavenCling.main} told to run itself, through a wrapper's main or not. Not an embedder
+     * that returns from Maven, Maven 4's shell, nor a JVM that runs neither.
      */
     @Test
-    void anIdleCodeIsServedWhereMavenTellsMojoIoItsResult() {
-        Resolution.Refused unspied = assertThrows(Resolution.Refused.class,
-                () -> TestRuns.served(told("5"), false, true, false));
-        assertTrue(unspied.getMessage().startsWith("[mojo-io] REFUSED idle-exit-not-core-extension:"),
-                unspied.getMessage());
-        TestRuns.served(told("5"), false, true, true);
-        TestRuns.served(session(new DefaultMavenExecutionRequest()), false, true, false);
+    void mavensCommandLineIsTheLaunchersMainIntoMavensOwn() {
+        String launcher = "org.codehaus.plexus.classworlds.launcher.Launcher";
+        String cli = "org.apache.maven.cli.MavenCli";
+        String cling = "org.apache.maven.cling.MavenCling";
+        assertTrue(TestRuns.commandLine(stack(cli, "main", launcher, "launch", launcher, "main"), null));
+        assertTrue(TestRuns.commandLine(stack(cli, "main", launcher, "main",
+                "org.apache.maven.wrapper.MavenWrapperMain", "main"), null));
+        assertTrue(TestRuns.commandLine(stack(cling, "main", launcher, "main"), null));
+        assertTrue(TestRuns.commandLine(stack(cling, "main", launcher, "main"), cling));
+
+        assertFalse(TestRuns.commandLine(stack(cli, "main", launcher, "mainWithExitCode", "com.example.Embedder", "main"), null));
+        assertFalse(TestRuns.commandLine(stack(cli, "doMain", "com.example.Embedder", "main"), null));
+        assertFalse(TestRuns.commandLine(stack("org.apache.maven.cling.MavenShellCling", "main", cling, "main",
+                launcher, "main"), "org.apache.maven.cling.MavenShellCling"));
+        assertFalse(TestRuns.commandLine(stack("org.mvndaemon.mvnd.daemon.Server", "main"), null));
+        assertFalse(TestRuns.commandLine(stack(launcher, "main"), null));
+    }
+
+    /** A stack of frames, innermost first, each a class and a method. */
+    private static StackTraceElement[] stack(String... frames) {
+        StackTraceElement[] out = new StackTraceElement[frames.length / 2];
+        for (int i = 0; i < out.length; i++) {
+            out[i] = new StackTraceElement(frames[2 * i], frames[2 * i + 1], null, -1);
+        }
+        return out;
     }
 
     private static MavenSession told(String code) {

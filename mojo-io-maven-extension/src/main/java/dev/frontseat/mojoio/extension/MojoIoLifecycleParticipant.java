@@ -33,7 +33,6 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
     private final PluginPrefixResolver prefixes;
     private final MojoDescriptorCreator mojos;
     private final RuntimeInformation runtime;
-    private final IdleExit idle;
 
     /**
      * The plugin Maven resolves {@code prefix} to, for {@code project}, as it does for a goal of the command
@@ -97,19 +96,17 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
     @Inject
     public MojoIoLifecycleParticipant(TaskGraphCollector graph, MojoIoExecutionStrategy strategy,
                                       PluginPrefixResolver prefixes, MojoDescriptorCreator mojos,
-                                      RuntimeInformation runtime, IdleExit idle) {
+                                      RuntimeInformation runtime) {
         this.prefixes = prefixes;
         this.mojos = mojos;
         this.runtime = runtime;
-        this.idle = idle;
         this.graph = graph;
         this.strategy = strategy;
     }
 
     /**
      * A build told to exit with a code of its own where it ran no test ({@code mojoio.idleExitCode}) is
-     * refused, before anything runs, where that cannot be done ({@link TestRuns#exitCode}), and where
-     * mojo-io is no core extension, whose event spy alone is told Maven's result ({@link IdleExit}).
+     * refused, before anything runs, where that cannot be done ({@link TestRuns#exitCode}).
      *
      * <p>Resolving for a fetch: a repository the fetch does not name for itself, and a plugin with no
      * version, are refused before anything is resolved.
@@ -117,7 +114,7 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
     @Override
     public void afterProjectsRead(MavenSession session) throws MavenExecutionException {
         try {
-            TestRuns.served(session, System.getProperty("mvnd.id") != null, TestRuns.commandLine(), idle.initialized());
+            TestRuns.exitCode(session, System.getProperty("mvnd.id") != null, TestRuns.commandLine());
         } catch (Resolution.Refused e) {
             throw new MavenExecutionException(e.getMessage(),
                     session.getTopLevelProject() == null ? null : session.getTopLevelProject().getFile());

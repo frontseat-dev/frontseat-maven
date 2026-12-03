@@ -73,13 +73,14 @@ public class MojoIoExecutionStrategy implements MojosExecutionStrategy {
     public void execute(List<MojoExecution> executions, MavenSession session, MojoExecutionRunner runner)
             throws LifecycleExecutionException {
         MojoIoConfig config = MojoIoConfig.from(session);
+        MavenProject project = session.getCurrentProject();
         if (!config.enabled()) {
+            // Disabled, an execution still says whether it ran a test, for a build told an idle code.
             for (MojoExecution m : executions) {
-                runner.run(m);
+                run(m, session, project, runner);
             }
             return;
         }
-        MavenProject project = session.getCurrentProject();
         started.computeIfAbsent(session, k -> ConcurrentHashMap.newKeySet()).add(id(project));
         if (config.graphOutput() != null) {
             graph.add(session, project, executions); // dry run: describe, run nothing

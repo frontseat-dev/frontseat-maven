@@ -5,6 +5,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -91,6 +93,7 @@ class IdleIT {
         assumeFalse(MavenBuild.daemon());
         exits(0, "failing", "-Dmaven.test.failure.ignore=true");
         exits(1, "failing");
+        exits(IDLE, "failing", "-DskipTests");
     }
 
     /**
@@ -120,28 +123,149 @@ class IdleIT {
     void aTestExecutionThatWritesNoReportIsTakenToHaveRunTests() {
         assumeFalse(MavenBuild.daemon());
         exits(0, "unreported");
+        exits(IDLE, "unreported", "-DskipTests");
         exits(IDLE, "plain");
     }
 
     /**
-     * A build that an extension after mojo-io fails as the session ends is not idle: it fails as Maven
-     * says. The control: the same extension, told not to fail, leaves the build idle.
+     * A build that another core extension fails after mojo-io has seen it end, its lifecycle participant
+     * as the session ends or its event spy as it is handed Maven's result, is not idle: it fails as Maven
+     * says, whichever extension comes first. The control: the same extension, told not to fail, leaves
+     * the build idle.
      */
     @Test
-    void aBuildAnExtensionFailsAfterTheSessionIsNotIdle() {
+    void aBuildAnotherExtensionFailsAfterMojoIoSawItEndIsNotIdle() {
         assumeFalse(MavenBuild.daemon());
         MavenBuild extension = MavenBuild.checkout("idle-failing-extension", "idle", "failing-extension");
-        extension.run("package");
-        String classpath = "-Dmaven.ext.class.path=" + System.getProperty("mojoio.ext.classpath")
-                + java.io.File.pathSeparator
-                + extension.dir().resolve("target/idle-failing-extension-1.0.0-SNAPSHOT.jar");
-        MavenBuild.Result failed = build("extended-failing").runAllowingFailure("verify", "-pl", "plain", "-am",
-                "-Dmojoio.idleExitCode=" + IDLE, classpath, "-Didle.failAfterSession=true");
-        assertEquals(1, failed.exitCode(), failed.log());
-        assertTrue(failed.log().contains("failed after the session, as told"), failed.log());
-        MavenBuild.Result idle = build("extended").runAllowingFailure("verify", "-pl", "plain", "-am",
-                "-Dmojoio.idleExitCode=" + IDLE, classpath);
-        assertEquals(IDLE, idle.exitCode(), idle.log());
+        extension.run("package", "-Dmaven.core.version=" + System.getProperty("mojoio.it.mavenCoreVersion"));
+        String jar = extension.dir().resolve("target/idle-failing-extension-1.0.0-SNAPSHOT.jar").toString();
+        String mojoIo = System.getProperty("mojoio.ext.classpath");
+        String separator = java.io.File.pathSeparator;
+        for (String classpath : new String[] {mojoIo + separator + jar, jar + separator + mojoIo}) {
+            String extensions = "-Dmaven.ext.class.path=" + classpath;
+            String order = classpath.startsWith(jar) ? "first" : "after";
+            for (String told : new String[] {"-Didle.failAfterSession=true", "-Didle.failInSpy=true"}) {
+                MavenBuild.Result failed = build("extended-" + order + told.replaceAll("[^A-Za-z]", "-"))
+                        .runAllowingFailure("verify", "-pl", "plain", "-am", "-Dmojoio.idleExitCode=" + IDLE,
+                                extensions, told);
+                assertEquals(1, failed.exitCode(), order + " " + told + "\n" + failed.log());
+                assertTrue(failed.log().contains(", as told"), failed.log());
+            }
+            MavenBuild.Result idle = build("extended-" + order).runAllowingFailure("verify", "-pl", "plain", "-am",
+                    "-Dmojoio.idleExitCode=" + IDLE, extensions);
+            assertEquals(IDLE, idle.exitCode(), order + "\n" + idle.log());
+        }
+    }
+
+    /**
+     * mojo-io disabled ({@code mojoio.enabled=false}) still sees the tests a build ran. The control: a
+     * module of no test, disabled too, is idle.
+     */
+    @Test
+    void aBuildWithMojoIoDisabledIsSeenToRunItsTests() {
+        assumeFalse(MavenBuild.daemon());
+        exits(0, "passing", "-Dmojoio.enabled=false");
+        exits(IDLE, "plain", "-Dmojoio.enabled=false");
+    }
+
+    /**
+     * A process that embeds Maven, and returns from it (classworlds' {@code Launcher.mainWithExitCode}),
+     * is refused the code by name: its process would be given it as it later exits. The control: the same
+     * embedder told no code builds.
+     */
+    @Test
+    void aProcessThatEmbedsMavenIsRefusedTheCode() throws Exception {
+        assumeFalse(MavenBuild.daemon());
+        Path home = MavenBuild.mavenHome();
+        Path classworlds;
+        try (java.util.stream.Stream<Path> boot = Files.list(home.resolve("boot"))) {
+            classworlds = boot.filter(f -> f.getFileName().toString().startsWith("plexus-classworlds")
+                    && f.getFileName().toString().endsWith(".jar")).findFirst().orElseThrow();
+        }
+        Path classes = Files.createDirectories(MavenBuild.emptyDir("idle", "embedder-classes"));
+        Path source = classes.resolve("Embedder.java");
+        Files.writeString(source, """
+                public final class Embedder {
+                    public static void main(String[] args) throws Exception {
+                        int code = org.codehaus.plexus.classworlds.launcher.Launcher.mainWithExitCode(args);
+                        System.out.println("[embedder] Maven returned " + code);
+                        System.exit(code);
+                    }
+                }
+                """);
+        java.io.ByteArrayOutputStream said = new java.io.ByteArrayOutputStream();
+        int compiled = javax.tools.ToolProvider.getSystemJavaCompiler().run(null, said, said,
+                "-cp", classworlds.toString(), "-d", classes.toString(), source.toString());
+        assertEquals(0, compiled, said.toString());
+
+        MavenBuild.Result refused = embedded(home, classworlds, classes, "embedded", "-Dmojoio.idleExitCode=" + IDLE);
+        assertEquals(1, refused.exitCode(), refused.log());
+        assertTrue(refused.log().contains("[mojo-io] REFUSED idle-exit-outside-command-line:"), refused.log());
+        MavenBuild.Result control = embedded(home, classworlds, classes, "embedded-control");
+        assertEquals(0, control.exitCode(), control.log());
+    }
+
+    /** {@code verify} of {@code plain} by the embedder, as {@code bin/mvn} would start Maven. */
+    private static MavenBuild.Result embedded(Path home, Path classworlds, Path classes, String checkout,
+                                              String... more) throws Exception {
+        MavenBuild build = build(checkout);
+        java.util.List<String> command = new java.util.ArrayList<>(java.util.List.of(
+                Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "-cp", classworlds + java.io.File.pathSeparator + classes,
+                "-Dclassworlds.conf=" + home.resolve("bin/m2.conf"), "-Dmaven.home=" + home,
+                "-Dmaven.multiModuleProjectDirectory=" + build.dir(), "Embedder", "-B",
+                "-Dmaven.ext.class.path=" + System.getProperty("mojoio.ext.classpath"),
+                "verify", "-pl", "plain", "-am"));
+        String localRepo = System.getProperty("mojoio.it.localRepo");
+        if (localRepo != null && !localRepo.isBlank()) {
+            command.add("-Dmaven.repo.local=" + localRepo);
+        }
+        command.addAll(java.util.List.of(more));
+        Path log = Files.createTempFile(build.dir().getParent(), "embedded-", ".log");
+        Process process = new ProcessBuilder(command).directory(build.dir().toFile()).redirectErrorStream(true)
+                .redirectOutput(log.toFile()).start();
+        if (!process.waitFor(10, java.util.concurrent.TimeUnit.MINUTES)) {
+            process.destroyForcibly();
+            throw new AssertionError("the embedder timed out");
+        }
+        return new MavenBuild.Result(process.exitValue(), Files.readString(log));
+    }
+
+    /**
+     * mojo-io as a build extension of a POM runs nothing of its own (Maven calls no lifecycle participant
+     * of it, nor hands its event spy the result), so a build told the code exits as Maven says: 0, for a
+     * build of no test. The control: the same build with mojo-io a core extension exits with the code.
+     */
+    @Test
+    void mojoIoAsABuildExtensionLeavesTheExitToMaven() throws Exception {
+        assumeFalse(MavenBuild.daemon());
+        Path repository = MavenBuild.emptyDir("idle", "build-extension-repository");
+        Path reactor = Path.of(System.getProperty("mojoio.it.reactor"));
+        String version = null;
+        for (String jar : System.getProperty("mojoio.ext.classpath").split(java.io.File.pathSeparator)) {
+            String name = Path.of(jar).getFileName().toString();
+            String artifact = name.startsWith("mojo-io-spec-") ? "mojo-io-spec" : "mojo-io-maven-extension";
+            version = name.substring(artifact.length() + 1, name.length() - ".jar".length());
+            Path dir = repository.resolve("dev/frontseat/mojoio").resolve(artifact).resolve(version);
+            Files.createDirectories(dir);
+            Files.copy(Path.of(jar), dir.resolve(artifact + "-" + version + ".jar"));
+            Files.copy(reactor.resolve(artifact).resolve("pom.xml"), dir.resolve(artifact + "-" + version + ".pom"));
+        }
+        Path parent = repository.resolve("dev/frontseat/mojoio/mojo-io-parent").resolve(version);
+        Files.createDirectories(parent);
+        Files.copy(reactor.resolve("pom.xml"), parent.resolve("mojo-io-parent-" + version + ".pom"));
+
+        MavenBuild build = MavenBuild.checkout("idle-build-extension", "idle", "build-extension");
+        String[] goals = {"validate", "-Dmaven.ext.class.path=", "-Dmojoio.version=" + version,
+                "-Dmaven.repo.local=" + repository};
+        String[] told = java.util.Arrays.copyOf(goals, goals.length + 1);
+        told[goals.length] = "-Dmojoio.idleExitCode=" + IDLE;
+        MavenBuild.Result maven = build.runAllowingFailure(told);
+        assertEquals(0, maven.exitCode(), maven.log());
+        String[] core = java.util.Arrays.copyOf(told, told.length);
+        core[1] = "-Dmaven.ext.class.path=" + System.getProperty("mojoio.ext.classpath");
+        MavenBuild.Result control = build.runAllowingFailure(core);
+        assertEquals(IDLE, control.exitCode(), control.log());
     }
 
     /** A build whose test failed fails, and is not taken for one that ran none. */

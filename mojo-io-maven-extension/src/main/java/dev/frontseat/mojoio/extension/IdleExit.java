@@ -13,18 +13,24 @@ import org.apache.maven.execution.MavenSession;
  *
  * <p>It is decided from the {@link MavenExecutionResult} Maven's command line hands its event spies once
  * {@code DefaultMaven.execute} has returned, every lifecycle participant's {@code afterSessionEnd} among
- * it, and before the command line reads whether the result has exceptions: in Maven 3.9.11,
+ * it, as it stands when the spies are closed, after every spy was handed it (one may add an exception to
+ * it), and before the command line reads whether it has exceptions: in Maven 3.9.11,
  * {@code MavenCli.execute} calls {@code maven.execute(request)}, {@code eventSpyDispatcher.onEvent(result)}
  * and {@code eventSpyDispatcher.close()}, and returns 1 where {@code result.hasExceptions()} (0 with
- * {@code --fail-never}), else 0; in 4.0.0-rc-7, {@code MavenInvoker.doExecute} does the same. A result
- * with an exception is never idle, so it exits as Maven says. A result of none makes Maven's command
+ * {@code --fail-never}), else 0; in 4.0.0-rc-7, {@code MavenInvoker.doExecute} does the same, closing the
+ * spies in a {@code finally}. A result with an exception is never idle, so it exits as Maven says. A dry
+ * run ({@code mojoio.graph.output}), which runs nothing, is never idle either. A result of none makes Maven's command
  * line return 0, dispose its container, and return to classworlds' {@code Launcher.main}, which calls
  * {@code System.exit} with it. The code is given there, as late as the process allows: a shutdown hook,
  * added once the result is known, halts the process with it.
  *
- * <p>Not held: the hook halts the process, so another shutdown hook still running then is cut short;
- * and a failure as Maven disposes its container, after the result (which classworlds' launcher exits
- * 100 for), exits with the code. Only Maven's command line is served ({@link TestRuns#exitCode}).
+ * <p>Not held: the hook halts the process, so another shutdown hook still running then is cut short,
+ * and what the JVM does as it exits (a flight recording's dump, {@code deleteOnExit}) is not done; a
+ * failure after the result, as Maven disposes its container or, in Maven 4, closes what its context
+ * holds, and an interrupt (Ctrl-C, 130) as the process exits, exit with the code, since the hook cannot
+ * read the status the process was exiting with. Only Maven's command line is served
+ * ({@link TestRuns#exitCode}), with mojo-io a core extension: Maven tells a core extension's spies alone,
+ * and as a build extension of a POM mojo-io runs nothing of its own, so the build exits as Maven says.
  */
 @Named("mojo-io-idle-exit")
 @Singleton
@@ -32,33 +38,29 @@ public class IdleExit implements EventSpy {
 
     private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(IdleExit.class);
 
-    /** Whether Maven's command line gave this spy its events: it does so for a core extension alone. */
-    private volatile boolean initialized;
-
     private volatile MavenSession session;
+
+    private volatile MavenExecutionResult result;
 
     @Override
     public void init(Context context) {
-        initialized = true;
-    }
-
-    /** Whether this spy is given Maven's events, so that it can be told its result. */
-    boolean initialized() {
-        return initialized;
+        // Nothing to set up: the session and its result come as events.
     }
 
     @Override
     public void onEvent(Object event) {
         if (event instanceof ExecutionEvent e && e.getType() == ExecutionEvent.Type.SessionStarted) {
             session = e.getSession();
-        } else if (event instanceof MavenExecutionResult result) {
-            exit(result);
+        } else if (event instanceof MavenExecutionResult told) {
+            result = told;
         }
     }
 
+    /** Once every spy was handed the result: where it has no exception and the build ran no test, the code. */
     private void exit(MavenExecutionResult result) {
         MavenSession built = session;
-        if (built == null || result.hasExceptions() || !TestRuns.idle(built)) {
+        if (built == null || result == null || result.hasExceptions() || !TestRuns.idle(built)
+                || MojoIoConfig.from(built).graphOutput() != null) {
             return;
         }
         Integer code;
@@ -78,6 +80,12 @@ public class IdleExit implements EventSpy {
 
     @Override
     public void close() {
-        session = null;
+        MavenExecutionResult told = result;
+        try {
+            exit(told);
+        } finally {
+            session = null;
+            result = null;
+        }
     }
 }
