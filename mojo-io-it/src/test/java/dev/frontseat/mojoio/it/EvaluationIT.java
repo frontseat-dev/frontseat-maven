@@ -213,10 +213,12 @@ class EvaluationIT {
      * and that a lookup failed, and of Tycho's HTTP cache, which writes when each answer came. An offline
      * build of what was fetched is built, Tycho's from its cache as it was left. The control: Maven's
      * resolver itself writes the date into each {@code _remote.repositories}, which the fetch takes out.
+     * In mvnd's daemon, which refuses to fetch Tycho's ({@link TychoIT}), Maven's alone.
      */
     @Test
     void twoFetchesOfTheSamePomsLeaveTheSameBytes() throws Exception {
-        for (String project : List.of(PROJECT, "tycho-bundles")) {
+        boolean tycho = !MavenBuild.daemon();
+        for (String project : tycho ? List.of(PROJECT, "tycho-bundles") : List.of(PROJECT)) {
             Map<String, String> first = fetched(project, "first");
             Map<String, String> second = fetched(project, "second");
             assertEquals(first, second, project);
@@ -225,12 +227,14 @@ class EvaluationIT {
                     || f.endsWith("resolver-status.properties") || f.startsWith(".meta/prefixes-")
                     || Path.of(f).getFileName().toString().startsWith("maven-metadata-")), project);
         }
-        Path repository = Path.of(System.getProperty("mojoio.it.work")).resolve("same-bytes").resolve("tycho-bundles-first-repository");
-        assertTrue(Files.isDirectory(repository.resolve(".cache/tycho")), "Tycho's cache is among what is fetched");
-        MavenBuild offline = MavenBuild.checkout("tycho-bundles", "same-bytes", "tycho-offline");
-        MavenBuild.Result built = offline.run("-o", "verify", "-Declipse.p2.mirrors=false",
-                "-Dmaven.repo.local=" + repository);
-        assertTrue(built.log().contains("Tests run: 1, Failures: 0"), built.log());
+        if (tycho) {
+            Path repository = Path.of(System.getProperty("mojoio.it.work")).resolve("same-bytes").resolve("tycho-bundles-first-repository");
+            assertTrue(Files.isDirectory(repository.resolve(".cache/tycho")), "Tycho's cache is among what is fetched");
+            MavenBuild offline = MavenBuild.checkout("tycho-bundles", "same-bytes", "tycho-offline");
+            MavenBuild.Result built = offline.run("-o", "verify", "-Declipse.p2.mirrors=false",
+                    "-Dmaven.repo.local=" + repository);
+            assertTrue(built.log().contains("Tests run: 1, Failures: 0"), built.log());
+        }
 
         // The control: what the resolver writes, as it writes it.
         MavenBuild plain = MavenBuild.checkout(PROJECT, "same-bytes", "plain");

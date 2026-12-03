@@ -2,6 +2,8 @@ package dev.frontseat.mojoio.it;
 
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -22,6 +24,7 @@ class TychoIT {
      */
     @Test
     void aTychoReactorFetchedOnlineIsBuiltOffline() throws Exception {
+        assumeFalse(MavenBuild.daemon(), "mvnd refuses a fetch of Tycho's: see aTychoReactorIsRefusedInMvndsDaemon");
         MavenBuild online = MavenBuild.checkout(PROJECT, "tycho", "online");
         Path repository = online.emptyRepository();
         online.run("verify", "-Dmojoio.resolve=true", "-Dmojoio.graph.output=graph.json",
@@ -40,6 +43,7 @@ class TychoIT {
      */
     @Test
     void aTargetUnitAtNoOneVersionIsRefusedByName() throws Exception {
+        assumeFalse(MavenBuild.daemon(), "mvnd refuses a fetch of Tycho's: see aTychoReactorIsRefusedInMvndsDaemon");
         MavenBuild build = MavenBuild.checkout(PROJECT, "tycho", "unpinned");
         Path target = build.dir().resolve("platform/platform.target");
         Files.writeString(target, Files.readString(target)
@@ -55,6 +59,7 @@ class TychoIT {
      */
     @Test
     void testsInAReactorOfNoTargetDefinitionAreRefusedByName() throws Exception {
+        assumeFalse(MavenBuild.daemon(), "mvnd refuses a fetch of Tycho's: see aTychoReactorIsRefusedInMvndsDaemon");
         MavenBuild build = MavenBuild.checkout(PROJECT, "tycho", "no-definition");
         Path pom = build.dir().resolve("pom.xml");
         Files.writeString(pom, Files.readString(pom)
@@ -62,6 +67,16 @@ class TychoIT {
                 .replaceAll("(?s)<artifact>.*?</artifact>",
                         "<file>\\${maven.multiModuleProjectDirectory}/platform/platform.target</file>"));
         refused(build, "tests-without-target-definition");
+    }
+
+    /**
+     * In mvnd's daemon, whose p2 agent outlives a build, a fetch of a reactor Tycho builds is refused by
+     * name. The control: mvnd fetches a reactor Tycho does not build ({@link EvaluationIT}).
+     */
+    @Test
+    void aTychoReactorIsRefusedInMvndsDaemon() {
+        assumeTrue(MavenBuild.daemon(), "only mvnd's daemon outlives its build");
+        refused(MavenBuild.checkout(PROJECT, "tycho", "mvnd"), "tycho-mvnd");
     }
 
     private static void refused(MavenBuild build, String reason) {
