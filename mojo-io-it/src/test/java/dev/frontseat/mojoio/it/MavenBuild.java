@@ -168,4 +168,11 @@ final class MavenBuild {
             throw new UncheckedIOException(e);
         }
     }
+
+    /** An empty repository of a fetch's own, beside the checkout. */
+    Path emptyRepository() {
+        Path repository = dir().resolveSibling(dir().getFileName() + "-repository");
+        deleteTree(repository);
+        return repository;
+    }
 }

@@ -213,10 +213,12 @@ class EvaluationIT {
      * and that a lookup failed, and of Tycho's HTTP cache, which writes when each answer came. An offline
      * build of what was fetched is built, Tycho's from its cache as it was left. The control: Maven's
      * resolver itself writes the date into each {@code _remote.repositories}, which the fetch takes out.
+     * In mvnd's daemon, which refuses to fetch Tycho's ({@link TychoIT}), Maven's alone.
      */
     @Test
     void twoFetchesOfTheSamePomsLeaveTheSameBytes() throws Exception {
-        for (String project : List.of(PROJECT, "tycho-bundles")) {
+        boolean tycho = !MavenBuild.daemon();
+        for (String project : tycho ? List.of(PROJECT, "tycho-bundles") : List.of(PROJECT)) {
             Map<String, String> first = fetched(project, "first");
             Map<String, String> second = fetched(project, "second");
             assertEquals(first, second, project);
@@ -225,12 +227,14 @@ class EvaluationIT {
                     || f.endsWith("resolver-status.properties") || f.startsWith(".meta/prefixes-")
                     || Path.of(f).getFileName().toString().startsWith("maven-metadata-")), project);
         }
-        Path repository = Path.of(System.getProperty("mojoio.it.work")).resolve("same-bytes").resolve("tycho-bundles-first-repository");
-        assertTrue(Files.isDirectory(repository.resolve(".cache/tycho")), "Tycho's cache is among what is fetched");
-        MavenBuild offline = MavenBuild.checkout("tycho-bundles", "same-bytes", "tycho-offline");
-        MavenBuild.Result built = offline.run("-o", "verify", "-Declipse.p2.mirrors=false",
-                "-Dmaven.repo.local=" + repository);
-        assertTrue(built.log().contains("Tests run: 1, Failures: 0"), built.log());
+        if (tycho) {
+            Path repository = Path.of(System.getProperty("mojoio.it.work")).resolve("same-bytes").resolve("tycho-bundles-first-repository");
+            assertTrue(Files.isDirectory(repository.resolve(".cache/tycho")), "Tycho's cache is among what is fetched");
+            MavenBuild offline = MavenBuild.checkout("tycho-bundles", "same-bytes", "tycho-offline");
+            MavenBuild.Result built = offline.run("-o", "verify", "-Declipse.p2.mirrors=false",
+                    "-Dmaven.repo.local=" + repository);
+            assertTrue(built.log().contains("Tests run: 1, Failures: 0"), built.log());
+        }
 
         // The control: what the resolver writes, as it writes it.
         MavenBuild plain = MavenBuild.checkout(PROJECT, "same-bytes", "plain");
@@ -270,7 +274,7 @@ class EvaluationIT {
         // The control: the same artifacts at exact versions are resolved.
         MavenBuild exact = MavenBuild.checkout("exact-versions", "refused", "exact");
         MavenBuild.Result result = exact.run("verify", "-Dmojoio.resolve=true", "-Dmojoio.graph.output=graph.json",
-                "-Dmaven.repo.local=" + repository(exact));
+                "-Dmaven.repo.local=" + exact.emptyRepository());
         assertFalse(result.log().contains("[mojo-io] REFUSED"), result.log());
     }
 
@@ -284,17 +288,17 @@ class EvaluationIT {
     void aGoalWhosePluginMavenWouldTakeFromARepositoryIsRefusedInAFetch() {
         MavenBuild build = MavenBuild.checkout("exact-versions", "refused", "prefix");
         MavenBuild.Result prefix = build.runAllowingFailure("versions:help", "-Dmojoio.resolve=true",
-                "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + repository(build));
+                "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + build.emptyRepository());
         assertNotEquals(0, prefix.exitCode(), prefix.log());
         assertTrue(prefix.log().contains("[mojo-io] REFUSED plugin-prefix: versions:help"), prefix.log());
         MavenBuild.Result unversioned = build.runAllowingFailure("org.codehaus.mojo:versions-maven-plugin:help",
-                "-Dmojoio.resolve=true", "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + repository(build));
+                "-Dmojoio.resolve=true", "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + build.emptyRepository());
         assertNotEquals(0, unversioned.exitCode(), unversioned.log());
         assertTrue(unversioned.log().contains("[mojo-io] REFUSED unversioned-plugin: org.codehaus.mojo:versions-maven-plugin:help"),
                 unversioned.log());
 
         MavenBuild.Result declared = build.run("test-compile", "surefire:test", "-Dmojoio.resolve=true",
-                "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + repository(build));
+                "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + build.emptyRepository());
         assertFalse(declared.log().contains("[mojo-io] REFUSED"), declared.log());
     }
 
@@ -346,10 +350,10 @@ class EvaluationIT {
                 </project>
                 """);
         MavenBuild.Result aggregating = build.run("versions:set", "-DnewVersion=2.0.0", "-Dmojoio.resolve=true",
-                "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + repository(build));
+                "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + build.emptyRepository());
         assertFalse(aggregating.log().contains("[mojo-io] REFUSED"), aggregating.log());
         MavenBuild.Result each = build.runAllowingFailure("versions:display-dependency-updates", "-Dmojoio.resolve=true",
-                "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + repository(build));
+                "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + build.emptyRepository());
         assertNotEquals(0, each.exitCode(), each.log());
         assertTrue(each.log().contains("[mojo-io] REFUSED plugin-prefix: versions:display-dependency-updates"), each.log());
         assertTrue(each.log().contains("com.example.refused:module"), each.log());
@@ -381,17 +385,11 @@ class EvaluationIT {
     private static void refused(String project, String reason) {
         MavenBuild build = MavenBuild.checkout(project, "refused", project);
         MavenBuild.Result result = build.runAllowingFailure("verify", "-Dmojoio.resolve=true",
-                "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + repository(build));
+                "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + build.emptyRepository());
         assertNotEquals(0, result.exitCode(), result.log());
         assertTrue(result.log().contains("[mojo-io] REFUSED " + reason + ":"), project + "\n" + result.log());
     }
 
-    /** An empty repository of the fetch's own, beside its checkout. */
-    private static Path repository(MavenBuild build) {
-        Path repository = build.dir().resolveSibling(build.dir().getFileName() + "-repository");
-        MavenBuild.deleteTree(repository);
-        return repository;
-    }
 
     private static JsonNode project(JsonNode graph, String id) {
         for (JsonNode p : graph.get("projects")) {

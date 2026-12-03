@@ -158,7 +158,7 @@ final class FetchedRepository {
     }
 
     /** Deletes {@code dir} and all beneath it, following no link. */
-    private static void delete(Path dir) throws IOException {
+    static void delete(Path dir) throws IOException {
         Files.walkFileTree(dir, new SimpleFileVisitor<>() {
             @Override
             public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {

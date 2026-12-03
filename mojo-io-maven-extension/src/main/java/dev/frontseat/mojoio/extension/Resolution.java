@@ -425,6 +425,14 @@ public class Resolution {
         }
     }
 
+    /** Whether a goal aggregates, as Maven answers, which may fail. */
+    interface Aggregates {
+        boolean test(String task) throws Exception;
+    }
+
+    /** The plugin Maven resolves a prefix to, and whether from a repository's list of a group's plugins. */
+    record Prefixed(String groupId, String artifactId, boolean repository) {}
+
     /**
      * Refuses a goal of {@code goals} whose plugin Maven would take, for a project of {@code projects}, from
      * what a repository's metadata says, which follows upstream and which a fetch does not keep, as Maven
@@ -444,14 +452,6 @@ public class Resolution {
      * A phase, Maven 4's {@code before:} and {@code after:} phases among them, and a goal of four parts, are
      * not refused.
      */
-    /** Whether a goal aggregates, as Maven answers, which may fail. */
-    interface Aggregates {
-        boolean test(String task) throws Exception;
-    }
-
-    /** The plugin Maven resolves a prefix to, and whether from a repository's list of a group's plugins. */
-    record Prefixed(String groupId, String artifactId, boolean repository) {}
-
     static void named(List<String> goals, MavenProject top, MavenProject current, List<MavenProject> projects,
                       java.util.function.BiFunction<String, MavenProject, Prefixed> prefixes,
                       java.util.function.Predicate<String> aggregates) {
