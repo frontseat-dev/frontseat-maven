@@ -4,9 +4,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.attribute.BasicFileAttributes;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
@@ -24,13 +22,22 @@ import org.apache.maven.project.MavenProject;
  * wrote, never predicted from how the build is configured.
  *
  * <p>Surefire's {@code test} and Failsafe's {@code integration-test} write a report for each test set they
- * run, {@code TEST-*.xml} in their {@code reportsDirectory}, whose {@code tests} counts its tests: the
- * reports an execution wrote while it ran are summed, and an execution that wrote none, skipped, or found
- * no test class, ran none. One told to write no such report ({@code disableXmlReport}, or a
- * {@code statelessTestsetReporter} of its own), whose reports cannot be read, or whose report directory
- * cannot be said, is taken to have run tests. So is any other execution bound to the {@code test} or
- * {@code integration-test} phase, a runner nobody here knows (Tycho's, ScalaTest's, a JavaScript test
- * run): the build is idle only where every test it may have run is known not to have run.
+ * run, {@code TEST-*.xml} in their {@code reportsDirectory}, whose {@code tests} counts its tests. An
+ * execution its switches skip as it runs ({@code skip}, {@code skipTests}, {@code skipITs},
+ * {@code skipExec}) ran none; any other ran tests where its report directory holds, once it has run, a
+ * report that counts one. A report of tests all skipped counts them, so they ran. A report an earlier
+ * build left is not told from one rewritten with the same bytes (no report says when it was written), so
+ * it counts too: such a build exits 0, never idle where a test may have run. One told to write no such
+ * report ({@code disableXmlReport}, or a {@code statelessTestsetReporter} of its own), whose reports
+ * cannot be read, or whose report directory cannot be said, is taken to have run tests. So is any other
+ * execution bound to the {@code test} or {@code integration-test} phase, and any goal named on the
+ * command line (bound to no phase): a runner nobody here knows (Tycho's, ScalaTest's, a JavaScript test
+ * run, {@code exec:exec}). The build is idle only where every test it may have run is known not to have
+ * run.
+ *
+ * <p>Not seen: a runner nobody here knows bound to another phase ({@code verify}, say). Frontseat's
+ * Maven plugin runs lifecycle phases alone, so a test it runs is in one of these phases or Surefire's or
+ * Failsafe's.
  */
 final class TestRuns {
 
@@ -42,8 +49,8 @@ final class TestRuns {
 
     private TestRuns() {}
 
-    /** The reports of a test execution's directory before it runs: each file by when it was written and its size. */
-    record Before(Path directory, Map<Path, String> reports) {}
+    /** A test execution about to run: the directory it writes its reports to, and whether its switches skip it. */
+    record Before(Path directory, boolean skipped) {}
 
     /**
      * What a known test execution's report directory holds before it runs, or {@code null} where the
@@ -55,16 +62,17 @@ final class TestRuns {
             return null;
         }
         Path directory = reports(session, project, m);
-        return directory == null ? null : new Before(directory, listed(directory));
+        return directory == null ? null : new Before(directory,
+                Boolean.TRUE.equals(TaskGraphCollector.skip(new ExecutionContext(session, project, m, null), false)));
     }
 
     /** Records what {@code m} ran, once it has run, from what its report directory held before. */
     static void after(MavenSession session, MojoExecution m, Before before) {
         if (Resolution.isTestRunner(m)) {
-            if (before == null || ran(before)) {
+            if (before == null || (!before.skipped() && counted(before.directory()))) {
                 RAN.put(session, true);
             }
-        } else if (m.getLifecyclePhase() != null && TEST_PHASES.contains(m.getLifecyclePhase())) {
+        } else if (m.getLifecyclePhase() == null || TEST_PHASES.contains(m.getLifecyclePhase())) {
             RAN.put(session, true);
         }
     }
@@ -72,12 +80,25 @@ final class TestRuns {
     /** The property a build is told its idle exit code by. */
     static final String EXIT_CODE = "mojoio.idleExitCode";
 
+    /** The class Maven's command line runs as, which exits with what Maven returns to it. */
+    private static final String LAUNCHER = "org.codehaus.plexus.classworlds.launcher.Launcher";
+
+    /**
+     * Whether this process is Maven's command line: the JVM was started at classworlds' launcher, as
+     * {@code bin/mvn} starts it, by what the JVM says it was started with ({@code sun.java.command}).
+     */
+    static boolean commandLine() {
+        String command = System.getProperty("sun.java.command", "");
+        return command.equals(LAUNCHER) || command.startsWith(LAUNCHER + " ");
+    }
+
     /**
      * The code the build exits with where it ran no test ({@link #EXIT_CODE}), or {@code null} where it was
      * told none; refused by name where it is not one of 2 to 255 (0 is a build that passed, 1 one that
-     * failed), and in mvnd's daemon ({@code daemon}), whose process outlives the build.
+     * failed), in mvnd's daemon ({@code daemon}), whose process outlives the build, and anywhere else that
+     * is not Maven's command line ({@code commandLine}), whose process would be ended as it later exits.
      */
-    static Integer exitCode(MavenSession session, boolean daemon) {
+    static Integer exitCode(MavenSession session, boolean daemon, boolean commandLine) {
         String told = session.getUserProperties().getProperty(EXIT_CODE,
                 session.getSystemProperties().getProperty(EXIT_CODE));
         if (told == null || told.isBlank()) {
@@ -86,6 +107,10 @@ final class TestRuns {
         if (daemon) {
             throw new Resolution.Refused("idle-exit-in-mvnd", EXIT_CODE + " ends the process the build runs in, "
                     + "and mvnd's daemon outlives the build. Run the build with mvn.");
+        }
+        if (!commandLine) {
+            throw new Resolution.Refused("idle-exit-outside-command-line", EXIT_CODE + " sets the exit code of "
+                    + "Maven's command line (mvn), and this process is not it. Run the build with mvn.");
         }
         try {
             int code = Integer.parseInt(told.trim());
@@ -97,6 +122,19 @@ final class TestRuns {
         }
         throw new Resolution.Refused("idle-exit-code", EXIT_CODE + " is no code from 2 to 255 (0 is a build "
                 + "that passed, 1 one that failed, and no process exits with another).");
+    }
+
+    /**
+     * Refuses a build told an idle code ({@link #exitCode}) where it cannot be served, and where mojo-io's
+     * event spy is not told Maven's result ({@code spied}): Maven tells a core extension's spies alone
+     * ({@link IdleExit}).
+     */
+    static void served(MavenSession session, boolean daemon, boolean commandLine, boolean spied) {
+        if (exitCode(session, daemon, commandLine) != null && !spied) {
+            throw new Resolution.Refused("idle-exit-not-core-extension", EXIT_CODE + " is served where mojo-io "
+                    + "is a core extension (-Dmaven.ext.class.path or .mvn/extensions.xml), whose event spy Maven "
+                    + "tells its result; as a build extension of a POM it is not told it.");
+        }
     }
 
     /** Whether the build ran no test, as far as it was seen to. */
@@ -123,40 +161,21 @@ final class TestRuns {
         }
     }
 
-    /** Each {@code TEST-*.xml} of the directory, by when it was last written and its size. */
-    private static Map<Path, String> listed(Path directory) {
-        Map<Path, String> out = new HashMap<>();
+    /** Whether a {@code TEST-*.xml} of the directory counts a test; true where the directory cannot be listed. */
+    static boolean counted(Path directory) {
         if (!Files.isDirectory(directory)) {
-            return out;
+            return false;
         }
         try (Stream<Path> files = Files.list(directory)) {
-            for (Path f : files.filter(TestRuns::report).toList()) {
-                BasicFileAttributes a = Files.readAttributes(f, BasicFileAttributes.class);
-                out.put(f, a.lastModifiedTime().toMillis() + ":" + a.size());
-            }
-        } catch (IOException e) {
-            return null;
+            return files.filter(TestRuns::report).anyMatch(f -> tests(f) != 0);
+        } catch (IOException | java.io.UncheckedIOException e) {
+            return true;
         }
-        return out;
     }
 
     private static boolean report(Path f) {
         String name = f.getFileName().toString();
         return name.startsWith("TEST-") && name.endsWith(".xml") && Files.isRegularFile(f);
-    }
-
-    /** Whether the reports written since {@code before} count a test. */
-    private static boolean ran(Before before) {
-        Map<Path, String> after = listed(before.directory());
-        if (before.reports() == null || after == null) {
-            return true;
-        }
-        for (Map.Entry<Path, String> report : after.entrySet()) {
-            if (!report.getValue().equals(before.reports().get(report.getKey())) && tests(report.getKey()) != 0) {
-                return true;
-            }
-        }
-        return false;
     }
 
     /** The tests a report counts, its root's {@code tests}; -1 where it cannot be read. */

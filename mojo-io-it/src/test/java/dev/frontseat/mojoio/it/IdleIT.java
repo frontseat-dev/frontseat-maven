@@ -63,6 +63,87 @@ class IdleIT {
         exits(IDLE, "listed");
     }
 
+    /**
+     * A goal named on the command line, a runner nobody here knows bound to no phase ({@code exec:exec}),
+     * is taken to have run tests. The control: the same build without it is idle.
+     */
+    @Test
+    void aGoalNamedOnTheCommandLineIsTakenToHaveRunTests() {
+        assumeFalse(MavenBuild.daemon());
+        exits(0, "plain", "org.codehaus.mojo:exec-maven-plugin:3.5.0:exec", "-Dexec.executable=true");
+        exits(IDLE, "plain");
+    }
+
+    /** Failsafe's integration tests are seen to run. The control: the same module, its ITs skipped, is idle. */
+    @Test
+    void integrationTestsFailsafeRanAreSeenToRun() {
+        assumeFalse(MavenBuild.daemon());
+        exits(0, "integration");
+        exits(IDLE, "integration", "-DskipITs");
+    }
+
+    /**
+     * A test that failed where failures are ignored ({@code testFailureIgnore}) ran: the build passes, and
+     * is not idle. The control: the same failure not ignored fails the build.
+     */
+    @Test
+    void aTestThatFailedWhereFailuresAreIgnoredRan() {
+        assumeFalse(MavenBuild.daemon());
+        exits(0, "failing", "-Dmaven.test.failure.ignore=true");
+        exits(1, "failing");
+    }
+
+    /**
+     * The reports an earlier build left do not make a build whose tests are skipped run them: run, then
+     * skipped, then run again, in one checkout, exit 0, the code, and 0.
+     */
+    @Test
+    void reportsAnEarlierBuildLeftAreNoTestsOfABuildThatSkipsThem() {
+        assumeFalse(MavenBuild.daemon());
+        MavenBuild build = build("stale");
+        String[] goals = {"verify", "-pl", "passing", "-am", "-Dmojoio.idleExitCode=" + IDLE};
+        MavenBuild.Result first = build.runAllowingFailure(goals);
+        assertEquals(0, first.exitCode(), first.log());
+        String[] skipped = java.util.Arrays.copyOf(goals, goals.length + 1);
+        skipped[goals.length] = "-DskipTests";
+        MavenBuild.Result second = build.runAllowingFailure(skipped);
+        assertEquals(IDLE, second.exitCode(), second.log());
+        MavenBuild.Result third = build.runAllowingFailure(goals);
+        assertEquals(0, third.exitCode(), third.log());
+    }
+
+    /**
+     * A Surefire told to write no XML report ({@code disableXmlReport}) is taken to have run tests, though
+     * its module has none. The control: a module of no test whose Surefire writes its reports is idle.
+     */
+    @Test
+    void aTestExecutionThatWritesNoReportIsTakenToHaveRunTests() {
+        assumeFalse(MavenBuild.daemon());
+        exits(0, "unreported");
+        exits(IDLE, "plain");
+    }
+
+    /**
+     * A build that an extension after mojo-io fails as the session ends is not idle: it fails as Maven
+     * says. The control: the same extension, told not to fail, leaves the build idle.
+     */
+    @Test
+    void aBuildAnExtensionFailsAfterTheSessionIsNotIdle() {
+        assumeFalse(MavenBuild.daemon());
+        MavenBuild extension = MavenBuild.checkout("idle-failing-extension", "idle", "failing-extension");
+        extension.run("package");
+        String classpath = "-Dmaven.ext.class.path=" + System.getProperty("mojoio.ext.classpath")
+                + java.io.File.pathSeparator
+                + extension.dir().resolve("target/idle-failing-extension-1.0.0-SNAPSHOT.jar");
+        MavenBuild.Result failed = build("extended-failing").runAllowingFailure("verify", "-pl", "plain", "-am",
+                "-Dmojoio.idleExitCode=" + IDLE, classpath, "-Didle.failAfterSession=true");
+        assertEquals(1, failed.exitCode(), failed.log());
+        assertTrue(failed.log().contains("failed after the session, as told"), failed.log());
+        MavenBuild.Result idle = build("extended").runAllowingFailure("verify", "-pl", "plain", "-am",
+                "-Dmojoio.idleExitCode=" + IDLE, classpath);
+        assertEquals(IDLE, idle.exitCode(), idle.log());
+    }
+
     /** A build whose test failed fails, and is not taken for one that ran none. */
     @Test
     void aBuildWhoseTestFailedFailsAndIsNotIdle() {
