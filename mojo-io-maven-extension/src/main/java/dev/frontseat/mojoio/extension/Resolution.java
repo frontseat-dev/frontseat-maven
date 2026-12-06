@@ -336,7 +336,7 @@ public class Resolution {
      * Calls a method of the mojo's class or of a class above it, by name, whatever its access, with
      * no arguments where it takes none, or with each given, or with an empty array for varargs alone.
      */
-    private static Object call(Object target, String name, Object... arguments) throws ReflectiveOperationException {
+    static Object call(Object target, String name, Object... arguments) throws ReflectiveOperationException {
         for (Class<?> c = target.getClass(); c != null; c = c.getSuperclass()) {
             for (java.lang.reflect.Method method : c.getDeclaredMethods()) {
                 if (!method.getName().equals(name)) {
@@ -539,7 +539,7 @@ public class Resolution {
      * A mojo that runs tests: Surefire's test goal and Failsafe's integration-test goal. Failsafe's verify
      * goal reads the reports the other left, and runs none.
      */
-    private static boolean isTestRunner(MojoExecution m) {
+    static boolean isTestRunner(MojoExecution m) {
         return m.getGroupId().equals("org.apache.maven.plugins")
                 && (m.getArtifactId().equals("maven-surefire-plugin") && m.getGoal().equals("test")
                         || m.getArtifactId().equals("maven-failsafe-plugin") && m.getGoal().equals("integration-test"));

@@ -33,6 +33,7 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
     private final PluginPrefixResolver prefixes;
     private final MojoDescriptorCreator mojos;
     private final RuntimeInformation runtime;
+    private final TestReport testReport;
 
     /**
      * The plugin Maven resolves {@code prefix} to, for {@code project}, as it does for a goal of the command
@@ -96,7 +97,8 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
     @Inject
     public MojoIoLifecycleParticipant(TaskGraphCollector graph, MojoIoExecutionStrategy strategy,
                                       PluginPrefixResolver prefixes, MojoDescriptorCreator mojos,
-                                      RuntimeInformation runtime) {
+                                      RuntimeInformation runtime, TestReport testReport) {
+        this.testReport = testReport;
         this.prefixes = prefixes;
         this.mojos = mojos;
         this.runtime = runtime;
@@ -174,6 +176,16 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
             graph.write(session, config.graphOutputs(), config.granularity());
             return;
         }
+        try {
+            checkSelected(session, config);
+        } catch (MavenExecutionException failure) {
+            testReport.finish(session, false);
+            throw failure;
+        }
+        testReport.finish(session, !failed);
+    }
+
+    private void checkSelected(MavenSession session, MojoIoConfig config) throws MavenExecutionException {
         // A build system runs one task per invocation and caches what it leaves behind. If the build
         // ended without failing and without reaching a selected project, an empty result must not look
         // like success. Seen under mvnd: its builder has one cancel flag per daemon, set when a client
