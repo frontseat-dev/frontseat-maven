@@ -61,6 +61,41 @@ final class FetchedRepository {
                 Path.of(System.getProperty("user.home"), ".m2", "repository"));
     }
 
+    private static final String RESERVATION = ".mojo-io-fetch";
+
+    /** Reserve an empty repository before Maven reads models or resolves project dependencies. */
+    static Path reserve(MavenSession session) throws MavenExecutionException {
+        Path repository = own(session);
+        if (repository == null || session.getRepositorySession().getLocalRepositoryManager()
+                instanceof org.eclipse.aether.util.repository.ChainedLocalRepositoryManager) throw shared();
+        try {
+            Files.createDirectories(repository);
+            try (var entries = Files.list(repository)) {
+                if (entries.findAny().isPresent()) throw shared();
+            }
+            Files.createFile(repository.resolve(RESERVATION));
+            return repository;
+        } catch (java.nio.file.FileAlreadyExistsException taken) {
+            throw shared();
+        } catch (IOException e) {
+            throw new MavenExecutionException("cannot reserve fetch repository " + repository, e);
+        }
+    }
+
+    private static MavenExecutionException shared() {
+        return new MavenExecutionException(new Resolution.Refused("shared-repository",
+                "an online fetch needs a single empty local repository of its own. Name one with -Dmaven.repo.local.")
+                .getMessage(), (java.io.File) null);
+    }
+
+    static void release(Path repository) throws MavenExecutionException {
+        try {
+            Files.delete(repository.resolve(RESERVATION));
+        } catch (IOException e) {
+            throw new MavenExecutionException("cannot release fetch repository " + repository, e);
+        }
+    }
+
     /** {@code repository}, really, or {@code null} where it really is {@code shared}. */
     static Path own(Path repository, Path shared) throws MavenExecutionException {
         Path real = real(repository);

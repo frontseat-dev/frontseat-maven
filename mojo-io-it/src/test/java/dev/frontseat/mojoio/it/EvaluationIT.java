@@ -449,6 +449,95 @@ class EvaluationIT {
         }
     }
 
+    @Test
+    void aFetchCannotBorrowFromAnotherLocalRepository() throws Exception {
+        MavenBuild build = MavenBuild.checkout("exact-versions", "refused", "chained");
+        Path tail = Files.createDirectories(build.dir().resolveSibling("existing-tail"));
+        var result = build.runAllowingFailure("validate", "-Dmojoio.resolve=true", "-Dmojoio.graph.output=graph.json",
+                "-Dmaven.repo.local=" + build.emptyRepository(), "-Dmaven.repo.local.tail=" + tail);
+        assertNotEquals(0, result.exitCode(), result.log());
+        assertTrue(result.log().contains("REFUSED shared-repository:"), result.log());
+    }
+
+    @Test
+    void aFetchPreservesAnExistingNonDefaultRepository() throws Exception {
+        MavenBuild build = MavenBuild.checkout("exact-versions", "refused", "shared-custom");
+        Path repository = build.emptyRepository();
+        Path marker = repository.resolve("dev/example/resolver-status.properties");
+        Files.createDirectories(marker.getParent());
+        Files.writeString(marker, "shared data");
+        var attempt = build.runAllowingFailure("verify", "-Dmojoio.resolve=true",
+                "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + repository);
+        assertNotEquals(0, attempt.exitCode(), attempt.log());
+        assertTrue(attempt.log().contains("[mojo-io] REFUSED shared-repository:"), attempt.log());
+        assertEquals("shared data", Files.readString(marker));
+    }
+
+    @Test
+    void anInvalidModelOrDisabledExtensionLeavesNoReservation() throws Exception {
+        MavenBuild build = MavenBuild.checkout("exact-versions", "model-reservation", "reactor");
+        Path repository = build.emptyRepository();
+        Path pom = build.dir().resolve("pom.xml");
+        String valid = Files.readString(pom);
+        Files.writeString(pom, "<project>");
+        String local = "-Dmaven.repo.local=" + repository;
+        assertNotEquals(0, build.runAllowingFailure("validate", "-Dmojoio.resolve=true", local).exitCode());
+        assertFalse(Files.exists(repository.resolve(".mojo-io-fetch")));
+        Files.writeString(pom, valid);
+        build.run("validate", "-Dmojoio.enabled=false", "-Dmojoio.resolve=true", local);
+        assertFalse(Files.exists(repository.resolve(".mojo-io-fetch")));
+    }
+
+    @Test
+    void remoteParentAndImportedBomMustHaveFixedVersions() throws Exception {
+        MavenBuild build = MavenBuild.checkout("exact-versions", "model-versions", "reactor");
+        Path server = build.dir().resolveSibling("remote-models");
+        String coordinates = "<groupId>dev.example</groupId><artifactId>model</artifactId><version>VERSION</version>";
+        String header = "<project><modelVersion>4.0.0</modelVersion>";
+        String remote = "<repositories><repository><id>models</id><url>" + server.toUri()
+                + "</url><snapshots><enabled>true</enabled></snapshots></repository></repositories>";
+        Path metadata = server.resolve("dev/example/model/maven-metadata.xml");
+        Files.createDirectories(metadata.getParent());
+        publishPomOrMetadata(metadata, "<metadata><groupId>dev.example</groupId><artifactId>model</artifactId>"
+                + "<versioning><versions><version>1.0</version></versions></versioning></metadata>");
+        for (String version : List.of("1.0", "1.0-SNAPSHOT", "[1.0,2.0)")) {
+            String model = coordinates.replace("VERSION", version);
+            Path published = server.resolve("dev/example/model/" + version + "/model-" + version + ".pom");
+            if (!version.startsWith("[")) {
+                Files.createDirectories(published.getParent());
+                publishPomOrMetadata(published, header + model + "<packaging>pom</packaging></project>");
+            }
+            for (String use : List.of("<parent>" + model + "<relativePath/></parent>",
+                    "<dependencyManagement><dependencies><dependency>" + model
+                    + "<type>pom</type><scope>import</scope></dependency></dependencies></dependencyManagement>")) {
+                Files.writeString(build.dir().resolve("pom.xml"), header + use
+                        + "<groupId>dev.example</groupId><artifactId>consumer</artifactId><version>1</version>"
+                        + "<packaging>pom</packaging>" + remote + "</project>");
+                var run = build.runAllowingFailure("validate", "-Dmojoio.resolve=true", "-Dmojoio.graph.output=graph.json",
+                        "-Dmaven.repo.local=" + build.emptyRepository());
+                if (version.startsWith("[")) {
+                    assertNotEquals(0, run.exitCode(), run.log());
+                    boolean refusedByMaven = use.startsWith("<dependencyManagement>")
+                            && run.log().contains("Non-resolvable import POM")
+                            && run.log().contains("dev.example:model:pom:" + version);
+                    assertTrue(refusedByMaven || run.log().contains("REFUSED floating-version: dev.example:model:" + version), run.log());
+                } else if (version.endsWith("-SNAPSHOT")) {
+                    assertNotEquals(0, run.exitCode(), run.log());
+                    assertTrue(run.log().contains("REFUSED snapshot: dev.example:model:1.0-SNAPSHOT"), run.log());
+                } else {
+                    assertEquals(0, run.exitCode(), run.log());
+                }
+            }
+        }
+    }
+
+    private static void publishPomOrMetadata(Path file, String content) throws Exception {
+        byte[] bytes = content.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        Files.write(file, bytes);
+        Files.writeString(file.resolveSibling(file.getFileName() + ".sha1"),
+                HexFormat.of().formatHex(MessageDigest.getInstance("SHA-1").digest(bytes)));
+    }
+
     private static void refused(String project, String reason) {
         MavenBuild build = MavenBuild.checkout(project, "refused", project);
         MavenBuild.Result result = build.runAllowingFailure("verify", "-Dmojoio.resolve=true",

@@ -418,7 +418,10 @@ public class TychoFetch {
         Path destination = null;
         MavenProject current = session.getCurrentProject();
         try {
-            destination = Files.createTempDirectory("mojo-io-mirror-");
+            // Both the mirror and the fetched bundles belong to this fetch.
+            // A remote worker can make its system temporary directory read-only.
+            Path repository = session.getRepositorySession().getLocalRepository().getBasedir().toPath();
+            destination = Files.createTempDirectory(repository, ".mojo-io-mirror-");
             session.setCurrentProject(project);
             MojoDescriptor descriptor = mojos.getMojoDescriptor(TYCHO + ":" + PLATFORM + ":" + version + ":" + MIRROR,
                     session, project);
