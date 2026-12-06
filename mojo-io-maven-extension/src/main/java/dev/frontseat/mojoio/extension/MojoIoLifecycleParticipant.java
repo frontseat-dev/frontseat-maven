@@ -34,6 +34,7 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
     private final MojoDescriptorCreator mojos;
     private final RuntimeInformation runtime;
     private final TestReport testReport;
+    private final FetchSession fetch;
 
     /**
      * The plugin Maven resolves {@code prefix} to, for {@code project}, as it does for a goal of the command
@@ -97,7 +98,8 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
     @Inject
     public MojoIoLifecycleParticipant(TaskGraphCollector graph, MojoIoExecutionStrategy strategy,
                                       PluginPrefixResolver prefixes, MojoDescriptorCreator mojos,
-                                      RuntimeInformation runtime, TestReport testReport) {
+                                      RuntimeInformation runtime, TestReport testReport, FetchSession fetch) {
+        this.fetch = fetch;
         this.testReport = testReport;
         this.prefixes = prefixes;
         this.mojos = mojos;
@@ -111,9 +113,13 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
      * any p2 repository, so that what is fetched comes from the repository named and nowhere else.
      */
     @Override
-    public void afterSessionStart(MavenSession session) {
-        if (MojoIoConfig.from(session).resolve()) {
+    public void afterSessionStart(MavenSession session) throws MavenExecutionException {
+        var config = MojoIoConfig.from(session);
+        if (config.enabled() && config.resolve()) {
             TychoFetch.mirrorsOff(session);
+            if (!session.isOffline()) {
+                fetch.reserve(session);
+            }
         }
     }
 
@@ -123,7 +129,8 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
      */
     @Override
     public void afterProjectsRead(MavenSession session) throws MavenExecutionException {
-        if (!MojoIoConfig.from(session).resolve()) {
+        var config = MojoIoConfig.from(session);
+        if (!config.enabled() || !config.resolve()) {
             return;
         }
         if (FetchedRepository.own(session) == null) {
@@ -133,6 +140,7 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
                     session.getTopLevelProject() == null ? null : session.getTopLevelProject().getFile());
         }
         try {
+            FetchSession.check(session);
             MavenProject top = session.getTopLevelProject();
             // Maven 3.9 resolves a prefix, as it calculates a task's segment, with the current project: the first.
             MavenProject current = runtime.getMavenVersion().startsWith("3.") && !session.getProjects().isEmpty()
@@ -159,19 +167,9 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
     public void afterSessionEnd(MavenSession session) throws MavenExecutionException {
         StateFiles.reset();
         MojoIoConfig config = MojoIoConfig.from(session);
-        if (!config.enabled()) {
-            return;
-        }
-        java.nio.file.Path own = config.resolve() ? FetchedRepository.own(session) : null;
-        // A fetch that failed has said why; what it left is not made anything.
         boolean failed = session.getResult() != null && session.getResult().hasExceptions();
-        if (own != null && !failed) {
-            try {
-                FetchedRepository.normalize(own);
-            } catch (java.io.UncheckedIOException e) {
-                throw new MavenExecutionException(e.getMessage(), e.getCause());
-            }
-        }
+        fetch.finish(session.getResult(), config.enabled() && !failed);
+        if (!config.enabled()) return;
         if (config.graphOutput() != null) {
             graph.write(session, config.graphOutputs(), config.granularity());
             return;
