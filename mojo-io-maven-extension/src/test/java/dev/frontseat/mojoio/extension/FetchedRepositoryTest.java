@@ -21,6 +21,19 @@ class FetchedRepositoryTest {
      * itself ({@code maven-metadata-local.xml}), Tycho's index and the files fetched are left as they are.
      */
     @Test
+    void normalizedFilesAreNotReplacedWhileTheirDirectoryIsEnumerated(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("_remote.repositories");
+        Files.writeString(file, "# generated at a different time\nlib.jar>central=\n");
+        FetchedRepository.normalize(dir);
+        String expected = Files.readString(file);
+        var date = java.nio.file.attribute.FileTime.fromMillis(1000);
+        Files.setLastModifiedTime(file, date);
+        FetchedRepository.normalize(dir);
+        assertEquals(expected, Files.readString(file));
+        assertEquals(date, Files.getLastModifiedTime(file));
+    }
+
+    @Test
     void whatSaysWhenARepositoryWasAskedIsTakenOut(@TempDir Path repository) throws Exception {
         Path artifact = Files.createDirectories(repository.resolve("org/example/a/1.0"));
         Files.writeString(artifact.resolve("a-1.0.jar"), "jar");

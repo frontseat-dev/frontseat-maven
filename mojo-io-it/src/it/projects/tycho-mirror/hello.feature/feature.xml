@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feature id="hello.feature" label="Hello" version="1.0.0.qualifier" provider-name="Example">
+   <plugin id="hello.bundle" version="0.0.0"/>
+</feature>

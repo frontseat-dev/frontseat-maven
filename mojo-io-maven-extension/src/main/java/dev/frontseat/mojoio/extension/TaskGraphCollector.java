@@ -48,13 +48,15 @@ public class TaskGraphCollector {
     private final RuntimeInformation runtime;
     private final DependencyResolution dependencies;
     private final Resolution resolution;
+    private final TychoFetch tycho;
     private final Map<MavenSession, Map<String, Object>> graphs = new java.util.WeakHashMap<>();
     private final Map<MavenSession, LifecycleModel> models = new java.util.WeakHashMap<>();
 
     @Inject
     public TaskGraphCollector(DescriptorRegistry registry, RuntimeInformation runtime,
-                              DependencyResolution dependencies, Resolution resolution) {
+                              DependencyResolution dependencies, Resolution resolution, TychoFetch tycho) {
         this.resolution = resolution;
+        this.tycho = tycho;
         this.registry = registry;
         this.runtime = runtime;
         this.dependencies = dependencies;
@@ -137,10 +139,15 @@ public class TaskGraphCollector {
         // Whether a mojo before this one may set a property when the build runs: one nobody declares.
         boolean undeclaredBefore = false;
         Map<MojoExecution, java.util.function.Function<String, Object>> evaluators = new java.util.HashMap<>();
+        Set<MojoExecution> skipped = new java.util.HashSet<>();
         for (MojoExecution m : executions) {
             Map<String, Object> e = execution(session, project, m, normalizer);
             ExecutionContext context = new ExecutionContext(session, project, m, normalizer);
-            e.put("skip", skip(context, undeclaredBefore));
+            Boolean skip = skip(context, undeclaredBefore);
+            e.put("skip", skip);
+            if (Boolean.TRUE.equals(skip)) {
+                skipped.add(m);
+            }
             evaluators.put(m, expression -> {
                 try {
                     return context.evaluateExpression(expression);
@@ -160,6 +167,7 @@ public class TaskGraphCollector {
         p.put("executions", list);
         if (MojoIoConfig.from(session).resolve()) {
             try {
+                tycho.fetch(session, project, executions, skipped, evaluators);
                 p.put("resolved", resolution.resolve(session, project, executions, reactor, evaluators));
             } catch (RuntimeException ex) {
                 throw new org.apache.maven.lifecycle.LifecycleExecutionException(ex.getMessage(), ex);
@@ -214,11 +222,31 @@ public class TaskGraphCollector {
         if (descriptor == null || descriptor.getParameters() == null) {
             return null;
         }
+        var execution = context.execution();
+        boolean tycho = "org.eclipse.tycho".equals(execution.getGroupId())
+                && "tycho-surefire-plugin".equals(execution.getArtifactId());
         boolean unknown = false;
         for (org.apache.maven.plugin.descriptor.Parameter parameter : descriptor.getParameters()) {
             if (!SKIPS.contains(parameter.getName())
                     || !("boolean".equals(parameter.getType()) || "java.lang.Boolean".equals(parameter.getType()))) {
                 continue;
+            }
+            if (tycho && "skip".equals(parameter.getName())) {
+                var preferred = context.parameterNode("skipTests");
+                if (preferred != null) {
+                    try {
+                        // Tycho's AbstractTestMojo.shouldSkip uses skip solely
+                        // as a fallback when skipTests has no configured value.
+                        if (context.evaluateLeaf(preferred) != null) continue;
+                        if (undeclaredBefore && String.valueOf(preferred.getValue()).contains("${")) {
+                            unknown = true;
+                            continue;
+                        }
+                    } catch (NotCacheableException unresolved) {
+                        unknown = true;
+                        continue;
+                    }
+                }
             }
             org.codehaus.plexus.util.xml.Xpp3Dom node = context.parameterNode(parameter.getName());
             if (node == null) {

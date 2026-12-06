@@ -3,11 +3,11 @@ package dev.frontseat.mojoio.extension;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.FileVisitResult;
+import java.nio.file.DirectoryNotEmptyException;
+import java.nio.file.LinkOption;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
-import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.List;
@@ -61,6 +61,41 @@ final class FetchedRepository {
                 Path.of(System.getProperty("user.home"), ".m2", "repository"));
     }
 
+    private static final String RESERVATION = ".mojo-io-fetch";
+
+    /** Reserve an empty repository before Maven reads models or resolves project dependencies. */
+    static Path reserve(MavenSession session) throws MavenExecutionException {
+        Path repository = own(session);
+        if (repository == null || session.getRepositorySession().getLocalRepositoryManager()
+                instanceof org.eclipse.aether.util.repository.ChainedLocalRepositoryManager) throw shared();
+        try {
+            Files.createDirectories(repository);
+            try (var entries = Files.list(repository)) {
+                if (entries.findAny().isPresent()) throw shared();
+            }
+            Files.createFile(repository.resolve(RESERVATION));
+            return repository;
+        } catch (java.nio.file.FileAlreadyExistsException taken) {
+            throw shared();
+        } catch (IOException e) {
+            throw new MavenExecutionException("cannot reserve fetch repository " + repository, e);
+        }
+    }
+
+    private static MavenExecutionException shared() {
+        return new MavenExecutionException(new Resolution.Refused("shared-repository",
+                "an online fetch needs a single empty local repository of its own. Name one with -Dmaven.repo.local.")
+                .getMessage(), (java.io.File) null);
+    }
+
+    static void release(Path repository) throws MavenExecutionException {
+        try {
+            Files.delete(repository.resolve(RESERVATION));
+        } catch (IOException e) {
+            throw new MavenExecutionException("cannot release fetch repository " + repository, e);
+        }
+    }
+
     /** {@code repository}, really, or {@code null} where it really is {@code shared}. */
     static Path own(Path repository, Path shared) throws MavenExecutionException {
         Path real = real(repository);
@@ -90,52 +125,44 @@ final class FetchedRepository {
             if (!Files.isDirectory(repository)) {
                 throw new NoSuchFileException(repository.toString(), null, "no directory was left there");
             }
-            Files.walkFileTree(repository, new SimpleFileVisitor<>() {
-                @Override
-                public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
-                    if (dir.equals(repository.resolve(".locks"))) {
-                        delete(dir);
-                        return FileVisitResult.SKIP_SUBTREE;
-                    }
-                    return FileVisitResult.CONTINUE;
-                }
-
-                @Override
-                public FileVisitResult postVisitDirectory(Path dir, IOException e) throws IOException {
-                    if (e != null && !(e instanceof NoSuchFileException)) {
-                        throw e;
-                    }
-                    if (!dir.equals(repository)) {
-                        try (java.util.stream.Stream<Path> left = Files.list(dir)) {
-                            if (left.findAny().isEmpty()) {
-                                Files.deleteIfExists(dir);
-                            }
-                        } catch (NoSuchFileException gone) {
-                            // removed while the repository was walked
-                        }
-                    }
-                    return FileVisitResult.CONTINUE;
-                }
-
-                @Override
-                public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
-                    if (attrs.isRegularFile()) {
-                        normalizeFile(repository, file);
-                    }
-                    return FileVisitResult.CONTINUE;
-                }
-
-                @Override
-                public FileVisitResult visitFileFailed(Path file, IOException e) throws IOException {
-                    if (e instanceof NoSuchFileException) {
-                        return FileVisitResult.CONTINUE;
-                    }
-                    throw e;
-                }
-            });
+            normalizeDirectory(repository, repository);
         } catch (IOException e) {
             throw new UncheckedIOException("[mojo-io] the fetched repository " + repository + " could not be made "
                     + "the same each time: " + e.getMessage(), e);
+        }
+    }
+
+    // A FUSE directory may return an entry again or skip a sibling when its entries
+    // change during readdir. Close the listing before deleting or replacing anything.
+    private static List<Path> children(Path dir) throws IOException {
+        try (var paths = Files.list(dir)) {
+            return paths.toList();
+        }
+    }
+
+    private static void normalizeDirectory(Path repository, Path dir) throws IOException {
+        for (Path child : children(dir)) {
+            try {
+                var attrs = Files.readAttributes(child, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                if (attrs.isDirectory()) {
+                    if (child.equals(repository.resolve(".locks"))) {
+                        delete(child);
+                    } else {
+                        normalizeDirectory(repository, child);
+                    }
+                } else if (attrs.isRegularFile()) {
+                    normalizeFile(repository, child);
+                }
+            } catch (NoSuchFileException gone) {
+                // A resolver removed this entry after it was listed.
+            }
+        }
+        if (!dir.equals(repository)) {
+            try {
+                Files.deleteIfExists(dir);
+            } catch (DirectoryNotEmptyException retained) {
+                // The offline build still needs something in this directory.
+            }
         }
     }
 
@@ -158,29 +185,26 @@ final class FetchedRepository {
     }
 
     /** Deletes {@code dir} and all beneath it, following no link. */
-    private static void delete(Path dir) throws IOException {
-        Files.walkFileTree(dir, new SimpleFileVisitor<>() {
-            @Override
-            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
-                Files.deleteIfExists(file);
-                return FileVisitResult.CONTINUE;
+    static void delete(Path dir) throws IOException {
+        if (Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) {
+            for (Path child : children(dir)) {
+                delete(child);
             }
-
-            @Override
-            public FileVisitResult postVisitDirectory(Path d, IOException e) throws IOException {
-                Files.deleteIfExists(d);
-                return FileVisitResult.CONTINUE;
-            }
-        });
+        }
+        Files.deleteIfExists(dir);
     }
 
     /** Writes {@code file} again, whole: beside it first, then moved over it, so no reader sees it half written. */
     private static void rewrite(Path file, Function<List<String>, List<String>> keep) throws IOException {
-        List<String> kept = keep.apply(Files.readAllLines(file, StandardCharsets.ISO_8859_1));
+        String original = Files.readString(file, StandardCharsets.ISO_8859_1);
+        String normalized = keep.apply(original.lines().toList()).stream()
+                .map(l -> l + "\n").collect(Collectors.joining());
+        if (original.equals(normalized)) {
+            return;
+        }
         Path written = Files.createTempFile(file.getParent(), file.getFileName().toString(), ".mojo-io");
         try {
-            Files.writeString(written, kept.stream().map(l -> l + "\n").collect(Collectors.joining()),
-                    StandardCharsets.ISO_8859_1);
+            Files.writeString(written, normalized, StandardCharsets.ISO_8859_1);
             Files.move(written, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } finally {
             Files.deleteIfExists(written);

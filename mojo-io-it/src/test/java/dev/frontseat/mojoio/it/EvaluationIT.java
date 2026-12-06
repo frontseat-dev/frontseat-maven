@@ -27,6 +27,73 @@ class EvaluationIT {
     private static final String PROJECT = "frontseat-evaluation";
     private static final ObjectMapper JSON = new ObjectMapper();
 
+    @Test
+    void testReportCountsFreshCasesAndPreservesMavensOutcome() throws Exception {
+        MavenBuild build = MavenBuild.checkout(PROJECT, "test-report", "reactor");
+        Path report = build.dir().resolve("tests.json");
+        String option = "-Dmojoio.testReport=" + report;
+        build.run("test", option);
+        assertEquals(2, JSON.readTree(report.toFile()).required("executed").intValue());
+        assertTrue(JSON.readTree(report.toFile()).required("complete").booleanValue());
+
+        build.run("test", option, "-DskipTests");
+        assertEquals(0, JSON.readTree(report.toFile()).required("executed").intValue());
+        assertTrue(JSON.readTree(report.toFile()).required("complete").booleanValue());
+
+        Path test = build.dir().resolve("app/src/test/java/com/example/evaluation/app/AppTest.java");
+        Files.writeString(test, Files.readString(test).replace("Hello, app!", "Wrong greeting"));
+        assertNotEquals(0, build.runAllowingFailure("test", option).exitCode());
+        assertEquals(2, JSON.readTree(report.toFile()).required("executed").intValue());
+        assertFalse(JSON.readTree(report.toFile()).required("complete").booleanValue());
+    }
+
+    @Test
+    void emptyTestClassesAndDisabledCasesAreIdle() throws Exception {
+        MavenBuild build = MavenBuild.checkout(PROJECT, "test-report-empty", "reactor");
+        Path report = build.dir().resolve("idle.json");
+        String option = "-Dmojoio.testReport=" + report;
+        Path test = build.dir().resolve("lib/src/test/java/com/example/evaluation/lib/GreetingTest.java");
+        Files.writeString(test, Files.readString(test).replace("@Test", "@org.junit.jupiter.api.Disabled @Test"));
+        build.run("-pl", "lib", "test", option);
+        assertEquals(0, JSON.readTree(report.toFile()).required("executed").intValue());
+        assertTrue(JSON.readTree(report.toFile()).required("complete").booleanValue());
+        Files.delete(test);
+        build.run("-pl", "lib", "clean", "test", option);
+        assertEquals(0, JSON.readTree(report.toFile()).required("executed").intValue());
+        assertTrue(JSON.readTree(report.toFile()).required("complete").booleanValue());
+    }
+
+    @Test
+    void aFilteredRunCountsOnlyFreshSuitesAndAReportWriteFailureIsIncomplete() throws Exception {
+        MavenBuild build = MavenBuild.checkout(PROJECT, "partial-reports", "reactor");
+        Path tests = build.dir().resolve("lib/src/test/java");
+        Path report = build.dir().resolve("summary.json");
+        String simple = "import org.junit.jupiter.api.Test; class ExtraTest { @Test void runs() {} }";
+        Files.writeString(tests.resolve("ExtraTest.java"), simple);
+        build.run("-pl", "lib", "test", "-Dmojoio.testReport=summary.json");
+        assertEquals(2, JSON.readTree(report.toFile()).required("executed").intValue());
+        build.run("-pl", "lib", "test", "-Dtest=ExtraTest", "-Dmojoio.testReport=summary.json");
+        assertTrue(JSON.readTree(report.toFile()).required("complete").booleanValue());
+        assertEquals(1, JSON.readTree(report.toFile()).required("executed").intValue());
+
+        String part = "longpackage".repeat(3);
+        String name = String.join(".", java.util.Collections.nCopies(8, part));
+        Path directory = tests.resolve(name.replace('.', '/'));
+        Files.createDirectories(directory);
+        Files.writeString(directory.resolve("ExtraTest.java"), "package " + name + "; " + simple);
+        build.run("-pl", "lib", "clean", "test", "-Dmojoio.testReport=summary.json");
+        assertFalse(JSON.readTree(report.toFile()).required("complete").booleanValue());
+    }
+
+    @Test
+    void failsafeReportsTheIntegrationTestItRuns() throws Exception {
+        MavenBuild build = MavenBuild.checkout("it-hooks", "failsafe-report", "reactor");
+        build.run("verify", "-Dmojoio.testReport=tests.json");
+        var report = JSON.readTree(build.dir().resolve("tests.json").toFile());
+        assertEquals(1, report.required("executed").intValue());
+        assertTrue(report.required("complete").booleanValue());
+    }
+
     /** The same graph is written to every file named, so each project of a reactor can be given one. */
     @Test
     void theGraphIsWrittenToEachFileNamed() throws Exception {
@@ -213,10 +280,12 @@ class EvaluationIT {
      * and that a lookup failed, and of Tycho's HTTP cache, which writes when each answer came. An offline
      * build of what was fetched is built, Tycho's from its cache as it was left. The control: Maven's
      * resolver itself writes the date into each {@code _remote.repositories}, which the fetch takes out.
+     * In mvnd's daemon, which refuses to fetch Tycho's ({@link TychoIT}), Maven's alone.
      */
     @Test
     void twoFetchesOfTheSamePomsLeaveTheSameBytes() throws Exception {
-        for (String project : List.of(PROJECT, "tycho-bundles")) {
+        boolean tycho = !MavenBuild.daemon();
+        for (String project : tycho ? List.of(PROJECT, "tycho-bundles") : List.of(PROJECT)) {
             Map<String, String> first = fetched(project, "first");
             Map<String, String> second = fetched(project, "second");
             assertEquals(first, second, project);
@@ -225,12 +294,14 @@ class EvaluationIT {
                     || f.endsWith("resolver-status.properties") || f.startsWith(".meta/prefixes-")
                     || Path.of(f).getFileName().toString().startsWith("maven-metadata-")), project);
         }
-        Path repository = Path.of(System.getProperty("mojoio.it.work")).resolve("same-bytes").resolve("tycho-bundles-first-repository");
-        assertTrue(Files.isDirectory(repository.resolve(".cache/tycho")), "Tycho's cache is among what is fetched");
-        MavenBuild offline = MavenBuild.checkout("tycho-bundles", "same-bytes", "tycho-offline");
-        MavenBuild.Result built = offline.run("-o", "verify", "-Declipse.p2.mirrors=false",
-                "-Dmaven.repo.local=" + repository);
-        assertTrue(built.log().contains("Tests run: 1, Failures: 0"), built.log());
+        if (tycho) {
+            Path repository = Path.of(System.getProperty("mojoio.it.work")).resolve("same-bytes").resolve("tycho-bundles-first-repository");
+            assertTrue(Files.isDirectory(repository.resolve(".cache/tycho")), "Tycho's cache is among what is fetched");
+            MavenBuild offline = MavenBuild.checkout("tycho-bundles", "same-bytes", "tycho-offline");
+            MavenBuild.Result built = offline.run("-o", "verify", "-Declipse.p2.mirrors=false",
+                    "-Dmaven.repo.local=" + repository);
+            assertTrue(built.log().contains("Tests run: 1, Failures: 0"), built.log());
+        }
 
         // The control: what the resolver writes, as it writes it.
         MavenBuild plain = MavenBuild.checkout(PROJECT, "same-bytes", "plain");
@@ -270,7 +341,7 @@ class EvaluationIT {
         // The control: the same artifacts at exact versions are resolved.
         MavenBuild exact = MavenBuild.checkout("exact-versions", "refused", "exact");
         MavenBuild.Result result = exact.run("verify", "-Dmojoio.resolve=true", "-Dmojoio.graph.output=graph.json",
-                "-Dmaven.repo.local=" + repository(exact));
+                "-Dmaven.repo.local=" + exact.emptyRepository());
         assertFalse(result.log().contains("[mojo-io] REFUSED"), result.log());
     }
 
@@ -284,17 +355,17 @@ class EvaluationIT {
     void aGoalWhosePluginMavenWouldTakeFromARepositoryIsRefusedInAFetch() {
         MavenBuild build = MavenBuild.checkout("exact-versions", "refused", "prefix");
         MavenBuild.Result prefix = build.runAllowingFailure("versions:help", "-Dmojoio.resolve=true",
-                "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + repository(build));
+                "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + build.emptyRepository());
         assertNotEquals(0, prefix.exitCode(), prefix.log());
         assertTrue(prefix.log().contains("[mojo-io] REFUSED plugin-prefix: versions:help"), prefix.log());
         MavenBuild.Result unversioned = build.runAllowingFailure("org.codehaus.mojo:versions-maven-plugin:help",
-                "-Dmojoio.resolve=true", "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + repository(build));
+                "-Dmojoio.resolve=true", "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + build.emptyRepository());
         assertNotEquals(0, unversioned.exitCode(), unversioned.log());
         assertTrue(unversioned.log().contains("[mojo-io] REFUSED unversioned-plugin: org.codehaus.mojo:versions-maven-plugin:help"),
                 unversioned.log());
 
         MavenBuild.Result declared = build.run("test-compile", "surefire:test", "-Dmojoio.resolve=true",
-                "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + repository(build));
+                "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + build.emptyRepository());
         assertFalse(declared.log().contains("[mojo-io] REFUSED"), declared.log());
     }
 
@@ -346,10 +417,10 @@ class EvaluationIT {
                 </project>
                 """);
         MavenBuild.Result aggregating = build.run("versions:set", "-DnewVersion=2.0.0", "-Dmojoio.resolve=true",
-                "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + repository(build));
+                "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + build.emptyRepository());
         assertFalse(aggregating.log().contains("[mojo-io] REFUSED"), aggregating.log());
         MavenBuild.Result each = build.runAllowingFailure("versions:display-dependency-updates", "-Dmojoio.resolve=true",
-                "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + repository(build));
+                "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + build.emptyRepository());
         assertNotEquals(0, each.exitCode(), each.log());
         assertTrue(each.log().contains("[mojo-io] REFUSED plugin-prefix: versions:display-dependency-updates"), each.log());
         assertTrue(each.log().contains("com.example.refused:module"), each.log());
@@ -378,20 +449,103 @@ class EvaluationIT {
         }
     }
 
+    @Test
+    void aFetchCannotBorrowFromAnotherLocalRepository() throws Exception {
+        MavenBuild build = MavenBuild.checkout("exact-versions", "refused", "chained");
+        Path tail = Files.createDirectories(build.dir().resolveSibling("existing-tail"));
+        var result = build.runAllowingFailure("validate", "-Dmojoio.resolve=true", "-Dmojoio.graph.output=graph.json",
+                "-Dmaven.repo.local=" + build.emptyRepository(), "-Dmaven.repo.local.tail=" + tail);
+        assertNotEquals(0, result.exitCode(), result.log());
+        assertTrue(result.log().contains("REFUSED shared-repository:"), result.log());
+    }
+
+    @Test
+    void aFetchPreservesAnExistingNonDefaultRepository() throws Exception {
+        MavenBuild build = MavenBuild.checkout("exact-versions", "refused", "shared-custom");
+        Path repository = build.emptyRepository();
+        Path marker = repository.resolve("dev/example/resolver-status.properties");
+        Files.createDirectories(marker.getParent());
+        Files.writeString(marker, "shared data");
+        var attempt = build.runAllowingFailure("verify", "-Dmojoio.resolve=true",
+                "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + repository);
+        assertNotEquals(0, attempt.exitCode(), attempt.log());
+        assertTrue(attempt.log().contains("[mojo-io] REFUSED shared-repository:"), attempt.log());
+        assertEquals("shared data", Files.readString(marker));
+    }
+
+    @Test
+    void anInvalidModelOrDisabledExtensionLeavesNoReservation() throws Exception {
+        MavenBuild build = MavenBuild.checkout("exact-versions", "model-reservation", "reactor");
+        Path repository = build.emptyRepository();
+        Path pom = build.dir().resolve("pom.xml");
+        String valid = Files.readString(pom);
+        Files.writeString(pom, "<project>");
+        String local = "-Dmaven.repo.local=" + repository;
+        assertNotEquals(0, build.runAllowingFailure("validate", "-Dmojoio.resolve=true", local).exitCode());
+        assertFalse(Files.exists(repository.resolve(".mojo-io-fetch")));
+        Files.writeString(pom, valid);
+        build.run("validate", "-Dmojoio.enabled=false", "-Dmojoio.resolve=true", local);
+        assertFalse(Files.exists(repository.resolve(".mojo-io-fetch")));
+    }
+
+    @Test
+    void remoteParentAndImportedBomMustHaveFixedVersions() throws Exception {
+        MavenBuild build = MavenBuild.checkout("exact-versions", "model-versions", "reactor");
+        Path server = build.dir().resolveSibling("remote-models");
+        String coordinates = "<groupId>dev.example</groupId><artifactId>model</artifactId><version>VERSION</version>";
+        String header = "<project><modelVersion>4.0.0</modelVersion>";
+        String remote = "<repositories><repository><id>models</id><url>" + server.toUri()
+                + "</url><snapshots><enabled>true</enabled></snapshots></repository></repositories>";
+        Path metadata = server.resolve("dev/example/model/maven-metadata.xml");
+        Files.createDirectories(metadata.getParent());
+        publishPomOrMetadata(metadata, "<metadata><groupId>dev.example</groupId><artifactId>model</artifactId>"
+                + "<versioning><versions><version>1.0</version></versions></versioning></metadata>");
+        for (String version : List.of("1.0", "1.0-SNAPSHOT", "[1.0,2.0)")) {
+            String model = coordinates.replace("VERSION", version);
+            Path published = server.resolve("dev/example/model/" + version + "/model-" + version + ".pom");
+            if (!version.startsWith("[")) {
+                Files.createDirectories(published.getParent());
+                publishPomOrMetadata(published, header + model + "<packaging>pom</packaging></project>");
+            }
+            for (String use : List.of("<parent>" + model + "<relativePath/></parent>",
+                    "<dependencyManagement><dependencies><dependency>" + model
+                    + "<type>pom</type><scope>import</scope></dependency></dependencies></dependencyManagement>")) {
+                Files.writeString(build.dir().resolve("pom.xml"), header + use
+                        + "<groupId>dev.example</groupId><artifactId>consumer</artifactId><version>1</version>"
+                        + "<packaging>pom</packaging>" + remote + "</project>");
+                var run = build.runAllowingFailure("validate", "-Dmojoio.resolve=true", "-Dmojoio.graph.output=graph.json",
+                        "-Dmaven.repo.local=" + build.emptyRepository());
+                if (version.startsWith("[")) {
+                    assertNotEquals(0, run.exitCode(), run.log());
+                    boolean refusedByMaven = use.startsWith("<dependencyManagement>")
+                            && run.log().contains("Non-resolvable import POM")
+                            && run.log().contains("dev.example:model:pom:" + version);
+                    assertTrue(refusedByMaven || run.log().contains("REFUSED floating-version: dev.example:model:" + version), run.log());
+                } else if (version.endsWith("-SNAPSHOT")) {
+                    assertNotEquals(0, run.exitCode(), run.log());
+                    assertTrue(run.log().contains("REFUSED snapshot: dev.example:model:1.0-SNAPSHOT"), run.log());
+                } else {
+                    assertEquals(0, run.exitCode(), run.log());
+                }
+            }
+        }
+    }
+
+    private static void publishPomOrMetadata(Path file, String content) throws Exception {
+        byte[] bytes = content.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        Files.write(file, bytes);
+        Files.writeString(file.resolveSibling(file.getFileName() + ".sha1"),
+                HexFormat.of().formatHex(MessageDigest.getInstance("SHA-1").digest(bytes)));
+    }
+
     private static void refused(String project, String reason) {
         MavenBuild build = MavenBuild.checkout(project, "refused", project);
         MavenBuild.Result result = build.runAllowingFailure("verify", "-Dmojoio.resolve=true",
-                "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + repository(build));
+                "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + build.emptyRepository());
         assertNotEquals(0, result.exitCode(), result.log());
         assertTrue(result.log().contains("[mojo-io] REFUSED " + reason + ":"), project + "\n" + result.log());
     }
 
-    /** An empty repository of the fetch's own, beside its checkout. */
-    private static Path repository(MavenBuild build) {
-        Path repository = build.dir().resolveSibling(build.dir().getFileName() + "-repository");
-        MavenBuild.deleteTree(repository);
-        return repository;
-    }
 
     private static JsonNode project(JsonNode graph, String id) {
         for (JsonNode p : graph.get("projects")) {

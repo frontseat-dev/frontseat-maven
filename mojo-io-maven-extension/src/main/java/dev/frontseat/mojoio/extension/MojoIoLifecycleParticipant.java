@@ -33,6 +33,8 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
     private final PluginPrefixResolver prefixes;
     private final MojoDescriptorCreator mojos;
     private final RuntimeInformation runtime;
+    private final TestReport testReport;
+    private final FetchSession fetch;
 
     /**
      * The plugin Maven resolves {@code prefix} to, for {@code project}, as it does for a goal of the command
@@ -96,7 +98,9 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
     @Inject
     public MojoIoLifecycleParticipant(TaskGraphCollector graph, MojoIoExecutionStrategy strategy,
                                       PluginPrefixResolver prefixes, MojoDescriptorCreator mojos,
-                                      RuntimeInformation runtime) {
+                                      RuntimeInformation runtime, TestReport testReport, FetchSession fetch) {
+        this.fetch = fetch;
+        this.testReport = testReport;
         this.prefixes = prefixes;
         this.mojos = mojos;
         this.runtime = runtime;
@@ -105,11 +109,23 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
     }
 
     /**
-     * A build told to exit with a code of its own where it ran no test ({@code mojoio.idleExitCode}) is
-     * refused, before anything runs, where that cannot be done ({@link TestRuns#exitCode}).
-     *
-     * <p>Resolving for a fetch: a repository the fetch does not name for itself, and a plugin with no
-     * version, are refused before anything is resolved.
+     * Resolving for a fetch: p2's mirrors are not used ({@link TychoFetch#mirrorsOff}), before Tycho asks
+     * any p2 repository, so that what is fetched comes from the repository named and nowhere else.
+     */
+    @Override
+    public void afterSessionStart(MavenSession session) throws MavenExecutionException {
+        var config = MojoIoConfig.from(session);
+        if (config.enabled() && config.resolve()) {
+            TychoFetch.mirrorsOff(session);
+            if (!session.isOffline()) {
+                fetch.reserve(session);
+            }
+        }
+    }
+
+    /**
+     * Resolving for a fetch: a repository the fetch does not name for itself, a plugin with no version, and
+     * a project Tycho builds that a fetch cannot ask Tycho for, are refused before anything is resolved.
      */
     @Override
     public void afterProjectsRead(MavenSession session) throws MavenExecutionException {
@@ -119,7 +135,8 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
             throw new MavenExecutionException(e.getMessage(),
                     session.getTopLevelProject() == null ? null : session.getTopLevelProject().getFile());
         }
-        if (!MojoIoConfig.from(session).resolve()) {
+        var config = MojoIoConfig.from(session);
+        if (!config.enabled() || !config.resolve()) {
             return;
         }
         if (FetchedRepository.own(session) == null) {
@@ -129,6 +146,7 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
                     session.getTopLevelProject() == null ? null : session.getTopLevelProject().getFile());
         }
         try {
+            FetchSession.check(session);
             MavenProject top = session.getTopLevelProject();
             // Maven 3.9 resolves a prefix, as it calculates a task's segment, with the current project: the first.
             MavenProject current = runtime.getMavenVersion().startsWith("3.") && !session.getProjects().isEmpty()
@@ -140,9 +158,11 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
             throw new MavenExecutionException(e.getMessage(),
                     session.getTopLevelProject() == null ? null : session.getTopLevelProject().getFile());
         }
+        boolean daemon = System.getProperty("mvnd.id") != null;
         for (MavenProject project : session.getProjects()) {
             try {
                 Resolution.versioned(project);
+                TychoFetch.loadable(project, daemon);
             } catch (Resolution.Refused e) {
                 throw new MavenExecutionException(e.getMessage(), project.getFile());
             }
@@ -153,30 +173,23 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
     public void afterSessionEnd(MavenSession session) throws MavenExecutionException {
         StateFiles.reset();
         MojoIoConfig config = MojoIoConfig.from(session);
-        if (!config.enabled()) {
-            return;
-        }
-        java.nio.file.Path own = config.resolve() ? FetchedRepository.own(session) : null;
-        // A fetch that failed has said why; what it left is not made anything.
         boolean failed = session.getResult() != null && session.getResult().hasExceptions();
-        if (own != null && !failed) {
-            try {
-                FetchedRepository.normalize(own);
-            } catch (java.io.UncheckedIOException e) {
-                throw new MavenExecutionException(e.getMessage(), e.getCause());
-            }
-        }
+        fetch.finish(session.getResult(), config.enabled() && !failed);
+        if (!config.enabled()) return;
         if (config.graphOutput() != null) {
             graph.write(session, config.graphOutputs(), config.granularity());
             return;
         }
-        selected(session, config);
+        try {
+            checkSelected(session, config);
+        } catch (MavenExecutionException failure) {
+            testReport.finish(session, false);
+            throw failure;
+        }
+        testReport.finish(session, !failed);
     }
 
-    /**
-     * Fails a build restricted with {@code mojoio.only} that did not really build the project it names.
-     */
-    private void selected(MavenSession session, MojoIoConfig config) throws MavenExecutionException {
+    private void checkSelected(MavenSession session, MojoIoConfig config) throws MavenExecutionException {
         // A build system runs one task per invocation and caches what it leaves behind. If the build
         // ended without failing and without reaching a selected project, an empty result must not look
         // like success. Seen under mvnd: its builder has one cancel flag per daemon, set when a client
