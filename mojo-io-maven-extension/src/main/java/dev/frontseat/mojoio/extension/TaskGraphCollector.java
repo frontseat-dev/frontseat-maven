@@ -222,11 +222,31 @@ public class TaskGraphCollector {
         if (descriptor == null || descriptor.getParameters() == null) {
             return null;
         }
+        var execution = context.execution();
+        boolean tycho = "org.eclipse.tycho".equals(execution.getGroupId())
+                && "tycho-surefire-plugin".equals(execution.getArtifactId());
         boolean unknown = false;
         for (org.apache.maven.plugin.descriptor.Parameter parameter : descriptor.getParameters()) {
             if (!SKIPS.contains(parameter.getName())
                     || !("boolean".equals(parameter.getType()) || "java.lang.Boolean".equals(parameter.getType()))) {
                 continue;
+            }
+            if (tycho && "skip".equals(parameter.getName())) {
+                var preferred = context.parameterNode("skipTests");
+                if (preferred != null) {
+                    try {
+                        // Tycho's AbstractTestMojo.shouldSkip uses skip solely
+                        // as a fallback when skipTests has no configured value.
+                        if (context.evaluateLeaf(preferred) != null) continue;
+                        if (undeclaredBefore && String.valueOf(preferred.getValue()).contains("${")) {
+                            unknown = true;
+                            continue;
+                        }
+                    } catch (NotCacheableException unresolved) {
+                        unknown = true;
+                        continue;
+                    }
+                }
             }
             org.codehaus.plexus.util.xml.Xpp3Dom node = context.parameterNode(parameter.getName());
             if (node == null) {

@@ -27,6 +27,73 @@ class EvaluationIT {
     private static final String PROJECT = "frontseat-evaluation";
     private static final ObjectMapper JSON = new ObjectMapper();
 
+    @Test
+    void testReportCountsFreshCasesAndPreservesMavensOutcome() throws Exception {
+        MavenBuild build = MavenBuild.checkout(PROJECT, "test-report", "reactor");
+        Path report = build.dir().resolve("tests.json");
+        String option = "-Dmojoio.testReport=" + report;
+        build.run("test", option);
+        assertEquals(2, JSON.readTree(report.toFile()).required("executed").intValue());
+        assertTrue(JSON.readTree(report.toFile()).required("complete").booleanValue());
+
+        build.run("test", option, "-DskipTests");
+        assertEquals(0, JSON.readTree(report.toFile()).required("executed").intValue());
+        assertTrue(JSON.readTree(report.toFile()).required("complete").booleanValue());
+
+        Path test = build.dir().resolve("app/src/test/java/com/example/evaluation/app/AppTest.java");
+        Files.writeString(test, Files.readString(test).replace("Hello, app!", "Wrong greeting"));
+        assertNotEquals(0, build.runAllowingFailure("test", option).exitCode());
+        assertEquals(2, JSON.readTree(report.toFile()).required("executed").intValue());
+        assertFalse(JSON.readTree(report.toFile()).required("complete").booleanValue());
+    }
+
+    @Test
+    void emptyTestClassesAndDisabledCasesAreIdle() throws Exception {
+        MavenBuild build = MavenBuild.checkout(PROJECT, "test-report-empty", "reactor");
+        Path report = build.dir().resolve("idle.json");
+        String option = "-Dmojoio.testReport=" + report;
+        Path test = build.dir().resolve("lib/src/test/java/com/example/evaluation/lib/GreetingTest.java");
+        Files.writeString(test, Files.readString(test).replace("@Test", "@org.junit.jupiter.api.Disabled @Test"));
+        build.run("-pl", "lib", "test", option);
+        assertEquals(0, JSON.readTree(report.toFile()).required("executed").intValue());
+        assertTrue(JSON.readTree(report.toFile()).required("complete").booleanValue());
+        Files.delete(test);
+        build.run("-pl", "lib", "clean", "test", option);
+        assertEquals(0, JSON.readTree(report.toFile()).required("executed").intValue());
+        assertTrue(JSON.readTree(report.toFile()).required("complete").booleanValue());
+    }
+
+    @Test
+    void aFilteredRunCountsOnlyFreshSuitesAndAReportWriteFailureIsIncomplete() throws Exception {
+        MavenBuild build = MavenBuild.checkout(PROJECT, "partial-reports", "reactor");
+        Path tests = build.dir().resolve("lib/src/test/java");
+        Path report = build.dir().resolve("summary.json");
+        String simple = "import org.junit.jupiter.api.Test; class ExtraTest { @Test void runs() {} }";
+        Files.writeString(tests.resolve("ExtraTest.java"), simple);
+        build.run("-pl", "lib", "test", "-Dmojoio.testReport=summary.json");
+        assertEquals(2, JSON.readTree(report.toFile()).required("executed").intValue());
+        build.run("-pl", "lib", "test", "-Dtest=ExtraTest", "-Dmojoio.testReport=summary.json");
+        assertTrue(JSON.readTree(report.toFile()).required("complete").booleanValue());
+        assertEquals(1, JSON.readTree(report.toFile()).required("executed").intValue());
+
+        String part = "longpackage".repeat(3);
+        String name = String.join(".", java.util.Collections.nCopies(8, part));
+        Path directory = tests.resolve(name.replace('.', '/'));
+        Files.createDirectories(directory);
+        Files.writeString(directory.resolve("ExtraTest.java"), "package " + name + "; " + simple);
+        build.run("-pl", "lib", "clean", "test", "-Dmojoio.testReport=summary.json");
+        assertFalse(JSON.readTree(report.toFile()).required("complete").booleanValue());
+    }
+
+    @Test
+    void failsafeReportsTheIntegrationTestItRuns() throws Exception {
+        MavenBuild build = MavenBuild.checkout("it-hooks", "failsafe-report", "reactor");
+        build.run("verify", "-Dmojoio.testReport=tests.json");
+        var report = JSON.readTree(build.dir().resolve("tests.json").toFile());
+        assertEquals(1, report.required("executed").intValue());
+        assertTrue(report.required("complete").booleanValue());
+    }
+
     /** The same graph is written to every file named, so each project of a reactor can be given one. */
     @Test
     void theGraphIsWrittenToEachFileNamed() throws Exception {

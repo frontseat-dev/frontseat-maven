@@ -17,6 +17,24 @@ class TychoIT {
 
     private static final String PROJECT = "tycho-mirror";
 
+    @Test
+    void theGraphKeepsAnOsgiTestWhenTychoOverridesSkip() throws Exception {
+        assumeFalse(MavenBuild.daemon());
+        MavenBuild build = MavenBuild.checkout(PROJECT, "tycho-skip", "reactor");
+        Path pom = build.dir().resolve("hello.tests/pom.xml");
+        String configured = Files.readString(pom).replace("</project>", """
+                <build><plugins><plugin>
+                  <groupId>org.eclipse.tycho</groupId><artifactId>tycho-surefire-plugin</artifactId>
+                  <configuration><skip>true</skip><skipTests>false</skipTests></configuration>
+                </plugin></plugins></build></project>""");
+        Files.writeString(pom, configured);
+        var test = TaskGraph.execution(TaskGraph.project(TaskGraph.export(build, "verify"), "hello.tests"), "test");
+        assertTrue(!test.required("skip").asBoolean(), test.toString());
+        Files.writeString(pom, configured.replace("<skipTests>false", "<skipTests>true"));
+        test = TaskGraph.execution(TaskGraph.project(TaskGraph.export(build, "verify"), "hello.tests"), "test");
+        assertTrue(test.required("skip").asBoolean(), test.toString());
+    }
+
     /**
      * A reactor of a target definition, a bundle, a test plug-in tycho-surefire runs in OSGi, a feature and
      * an update site, fetched once online, is built offline from what the fetch left: its test runs in the
@@ -31,9 +49,11 @@ class TychoIT {
                 "-Dmaven.repo.local=" + repository);
 
         MavenBuild offline = MavenBuild.checkout(PROJECT, "tycho", "offline");
-        MavenBuild.Result built = offline.run("-o", "verify", "-Declipse.p2.mirrors=false",
+        MavenBuild.Result built = offline.run("-o", "verify", "-Dmojoio.testReport=tests.json", "-Declipse.p2.mirrors=false",
                 "-Dmaven.repo.local=" + repository);
         assertTrue(built.log().contains("Tests run: 1, Failures: 0"), built.log());
+        var report = Files.readString(offline.dir().resolve("tests.json"));
+        assertTrue(report.contains("\"executed\": 1") && report.contains("\"complete\": true"), report);
         assertTrue(Files.isDirectory(offline.dir().resolve("hello.site/target/repository/plugins")), built.log());
     }
 

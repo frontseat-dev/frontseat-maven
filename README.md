@@ -251,6 +251,17 @@ The ITs copy `mojo-io-it/src/it/projects/<name>` to `mojo-io-it/target/it/<test>
 and keep every forked build's log there (`build-*.log`, which starts with the Maven version).
 Requires JDK 17+. Plain `mvn verify` also works if you'd rather not use mise.
 
+## Test reports
+
+During a normal build, `-Dmojoio.testReport=tests.json` writes a JSON object
+with `executed` and `complete`. The path is relative to Maven's base directory
+unless absolute. The extension counts completed test cases in the JUnit XML
+written by Surefire, Failsafe, and Tycho's `test` and `plugin-test` goals.
+Skipped cases and reports left by earlier runs do not contribute.
+A failed build, unreadable report, fresh runner diagnostics, or unsupported XML reporter gives
+`complete: false`. Maven keeps its normal exit code. Graph-only evaluations
+produce no test report.
+
 ## Licence
 
 Apache-2.0: see [LICENSE](LICENSE).
