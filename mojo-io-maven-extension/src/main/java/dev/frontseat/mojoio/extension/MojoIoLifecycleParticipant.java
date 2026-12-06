@@ -129,6 +129,12 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
      */
     @Override
     public void afterProjectsRead(MavenSession session) throws MavenExecutionException {
+        try {
+            TestRuns.exitCode(session, System.getProperty("mvnd.id") != null, TestRuns.commandLine());
+        } catch (Resolution.Refused e) {
+            throw new MavenExecutionException(e.getMessage(),
+                    session.getTopLevelProject() == null ? null : session.getTopLevelProject().getFile());
+        }
         var config = MojoIoConfig.from(session);
         if (!config.enabled() || !config.resolve()) {
             return;
