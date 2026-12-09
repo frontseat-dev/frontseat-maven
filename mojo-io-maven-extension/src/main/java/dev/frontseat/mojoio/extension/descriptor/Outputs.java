@@ -25,7 +25,7 @@ public final class Outputs {
         return ctx -> {
             List<ResolvedOutput> result = new ArrayList<>();
             for (Path dir : ctx.parameterPaths(parameter)) {
-                result.add(new ResolvedOutput(parameter, dir, List.of(includes), List.of()));
+                result.add(ResolvedOutput.directory(parameter, dir, List.of(includes)));
             }
             return result;
         };
@@ -36,7 +36,7 @@ public final class Outputs {
         return ctx -> {
             List<ResolvedOutput> result = new ArrayList<>();
             for (Path dir : ctx.paths(ctx.evaluateExpression(expression))) {
-                result.add(new ResolvedOutput(expression, dir, List.of(includes), List.of()));
+                result.add(ResolvedOutput.directory(expression, dir, List.of(includes)));
             }
             return result;
         };
@@ -54,6 +54,18 @@ public final class Outputs {
                 throw new NotCacheableException("expected one directory in '" + parameter + "', got " + dirs);
             }
             Matcher m = Pattern.compile("\\{(-?)([A-Za-z0-9_.]+)}").matcher(nameTemplate);
+            List<String> made = new ArrayList<>(List.of(parameter));
+            while (m.find()) {
+                made.add(m.group(2));
+            }
+            for (String part : made) {
+                String undefined = ctx.undefinedProperty(part);
+                if (undefined != null) {
+                    throw new NotCacheableException("'" + part + "' is made of " + undefined
+                            + ", which nothing defines before the build runs: a mojo may set it");
+                }
+            }
+            m.reset();
             StringBuilder name = new StringBuilder();
             while (m.find()) {
                 Object v = ctx.parameter(m.group(2));
@@ -62,7 +74,7 @@ public final class Outputs {
                         m.group(1).isEmpty() ? s : s.isEmpty() ? "" : "-" + s));
             }
             m.appendTail(name);
-            return List.of(new ResolvedOutput(parameter, dirs.get(0).resolve(name.toString()), List.of(), List.of()));
+            return List.of(ResolvedOutput.file(parameter, dirs.get(0).resolve(name.toString())));
         };
     }
 
@@ -84,7 +96,7 @@ public final class Outputs {
                     copied.add(FileTrees.relative(dir, f));
                 }
                 if (!copied.isEmpty()) {
-                    result.add(new ResolvedOutput(resourcesParameter, target.normalize(), copied, List.of()));
+                    result.add(ResolvedOutput.directory(resourcesParameter, target.normalize(), copied));
                 }
             }
             return result;
@@ -98,7 +110,8 @@ public final class Outputs {
      */
     public static OutputSpec observed(List<String> includes, List<String> excludes) {
         return ctx -> List.of(new ResolvedOutput("observed",
-                Path.of(ctx.project().getBuild().getDirectory()).toAbsolutePath().normalize(), includes, excludes, true));
+                Path.of(ctx.project().getBuild().getDirectory()).toAbsolutePath().normalize(),
+                ResolvedOutput.Kind.DIRECTORY, includes, excludes, true));
     }
 
     /**
@@ -112,7 +125,7 @@ public final class Outputs {
             if (argLine != null) {
                 Matcher m = JAVAAGENT_DESTFILE.matcher(argLine.toString());
                 while (m.find()) {
-                    result.add(new ResolvedOutput(argLineParameter, Path.of(m.group(1)), List.of(), List.of()));
+                    result.add(ResolvedOutput.file(argLineParameter, Path.of(m.group(1))));
                 }
             }
             return result;

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+
+  <groupId>com.example.main</groupId>
+  <artifactId>main-artifact</artifactId>
+  <!-- A version of the build's own, as CI-friendly versions set it. -->
+  <version>${revision}</version>
+  <packaging>pom</packaging>
+
+  <modules>
+    <module>plain</module>
+    <module>moved</module>
+    <module>webapp</module>
+    <module>plugin</module>
+    <module>bundle</module>
+    <module>unresolved</module>
+  </modules>
+
+  <properties>
+    <revision>2.1.0</revision>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <maven.compiler.release>17</maven.compiler.release>
+  </properties>
+</project>

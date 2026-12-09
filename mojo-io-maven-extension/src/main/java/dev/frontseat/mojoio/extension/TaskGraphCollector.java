@@ -23,6 +23,9 @@ import javax.inject.Inject;
 import javax.inject.Named;
 import javax.inject.Singleton;
 import org.apache.maven.execution.MavenSession;
+import org.apache.maven.lifecycle.LifeCyclePluginAnalyzer;
+import org.apache.maven.model.Plugin;
+import org.apache.maven.model.PluginExecution;
 import org.apache.maven.plugin.MojoExecution;
 import org.apache.maven.project.MavenProject;
 import org.apache.maven.rtinfo.RuntimeInformation;
@@ -49,12 +52,15 @@ public class TaskGraphCollector {
     private final DependencyResolution dependencies;
     private final Resolution resolution;
     private final TychoFetch tycho;
+    private final LifeCyclePluginAnalyzer lifecycles;
     private final Map<MavenSession, Map<String, Object>> graphs = new java.util.WeakHashMap<>();
     private final Map<MavenSession, LifecycleModel> models = new java.util.WeakHashMap<>();
 
     @Inject
     public TaskGraphCollector(DescriptorRegistry registry, RuntimeInformation runtime,
-                              DependencyResolution dependencies, Resolution resolution, TychoFetch tycho) {
+                              DependencyResolution dependencies, Resolution resolution, TychoFetch tycho,
+                              LifeCyclePluginAnalyzer lifecycles) {
+        this.lifecycles = lifecycles;
         this.resolution = resolution;
         this.tycho = tycho;
         this.registry = registry;
@@ -77,6 +83,8 @@ public class TaskGraphCollector {
         p.put("packaging", project.getPackaging());
         // Where the project's build writes: what a build system keeps of a task, beside its outputs.
         p.put("buildDirectory", path(normalizer, Path.of(project.getBuild().getDirectory())));
+        // Said once every execution is described, below; here for its place in the project.
+        p.put("mainArtifact", null);
         List<String> dependsOn = new ArrayList<>();
         for (MavenProject upstream : session.getProjectDependencyGraph().getUpstreamProjects(project, false)) {
             dependsOn.add(upstream.getGroupId() + ":" + upstream.getArtifactId());
@@ -165,6 +173,7 @@ public class TaskGraphCollector {
             list.add(e);
         }
         p.put("executions", list);
+        p.put("mainArtifact", mainArtifact(project, executions, list));
         if (MojoIoConfig.from(session).resolve()) {
             try {
                 tycho.fetch(session, project, executions, skipped, evaluators);
@@ -177,6 +186,87 @@ public class TaskGraphCollector {
         List<Object> projects = (List<Object>) graph.get("projects");
         projects.add(p);
         LOG.info("[mojo-io] GRAPH {}: {} execution(s) described, none run", project.getArtifactId(), list.size());
+    }
+
+    /**
+     * What the project's packaging leaves as its main artifact: the one output of the executions Maven binds
+     * to the package phase for that packaging, by its lifecycle mapping, as each is configured and described.
+     * Maven names each such execution {@code default-<goal>} (DefaultLifecyclePluginAnalyzer#getExecutionId,
+     * Maven 3.9.9 8e8579a9e7 and 4.0.0-rc-5 fb3ecaef88), and a project configures it by that id. Null where
+     * the packaging binds nothing to package (a POM's); where its output cannot be said, no path, and why.
+     */
+    Map<String, Object> mainArtifact(MavenProject project, List<MojoExecution> executions, List<Object> described) {
+        String packaging = project.getPackaging();
+        Set<Plugin> mapped = lifecycles.getPluginsBoundByDefaultToAllLifecycles(packaging);
+        if (mapped == null) {
+            return unknownArtifact(null, "Maven knows no lifecycle mapping of the packaging " + packaging);
+        }
+        Set<String> bound = new java.util.LinkedHashSet<>();
+        for (Plugin plugin : mapped) {
+            for (PluginExecution execution : plugin.getExecutions()) {
+                if ("package".equals(execution.getPhase())) {
+                    bound.add(plugin.getGroupId() + ":" + plugin.getArtifactId() + "@" + execution.getId());
+                }
+            }
+        }
+        if (bound.isEmpty()) {
+            return null;
+        }
+        String execution = null;
+        Map<?, ?> written = null;
+        boolean runs = false;
+        for (int i = 0; i < executions.size(); i++) {
+            MojoExecution m = executions.get(i);
+            if (!bound.contains(m.getGroupId() + ":" + m.getArtifactId() + "@" + m.getExecutionId())) {
+                continue;
+            }
+            runs = true;
+            Map<?, ?> e = (Map<?, ?>) described.get(i);
+            String id = (String) e.get("id");
+            if (e.get("declaredBy") == null) {
+                return unknownArtifact(id, id + " has no plugin-io declaration");
+            }
+            if (!Boolean.TRUE.equals(e.get("cacheable"))) {
+                return unknownArtifact(id, id + " is not described: " + e.get("reason"));
+            }
+            if (!Boolean.FALSE.equals(e.get("skip"))) {
+                return unknownArtifact(id, id + (e.get("skip") == null
+                        ? " may be skipped by what a mojo before it sets when the build runs" : " is skipped"));
+            }
+            for (Object o : (List<?>) e.get("outputs")) {
+                Map<?, ?> output = (Map<?, ?>) o;
+                if (Boolean.TRUE.equals(output.get("observed"))) {
+                    continue;
+                }
+                if (written != null) {
+                    return unknownArtifact(null, "the executions the packaging " + packaging
+                            + " binds to package write more than one output");
+                }
+                written = output;
+                execution = id;
+            }
+        }
+        if (!runs) {
+            return unknownArtifact(null, "no execution the packaging " + packaging + " binds to package runs: " + bound);
+        }
+        if (written == null) {
+            return unknownArtifact(null, "no execution the packaging " + packaging + " binds to package writes an output");
+        }
+        Map<String, Object> artifact = new LinkedHashMap<>();
+        artifact.put("execution", execution);
+        artifact.put("path", written.get("path"));
+        artifact.put("kind", written.get("kind"));
+        artifact.put("reason", null);
+        return artifact;
+    }
+
+    private static Map<String, Object> unknownArtifact(String execution, String reason) {
+        Map<String, Object> artifact = new LinkedHashMap<>();
+        artifact.put("execution", execution);
+        artifact.put("path", null);
+        artifact.put("kind", null);
+        artifact.put("reason", reason);
+        return artifact;
     }
 
     /**
@@ -421,6 +511,7 @@ public class TaskGraphCollector {
         Map<String, Object> o = new LinkedHashMap<>();
         o.put("name", out.name());
         o.put("path", path(n, out.path()));
+        o.put("kind", out.kind().name().toLowerCase(java.util.Locale.ROOT));
         o.put("includes", out.includes());
         o.put("excludes", out.excludes());
         if (out.observed()) {

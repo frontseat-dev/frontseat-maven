@@ -108,6 +108,53 @@ public final class ExecutionContext {
         return value;
     }
 
+    /**
+     * A property the parameter's value is made of that nothing defines before the build runs, or
+     * {@code null} where every one is defined: Maven evaluates one nothing defines as {@code null}, so what
+     * the dry run says of the value is not what it is where a mojo sets the property when the build runs.
+     * The expression used is the one Maven's configurator takes: the configured one, or the default where
+     * that evaluates to nothing.
+     */
+    public String undefinedProperty(String parameter) throws NotCacheableException {
+        Xpp3Dom node = parameterNode(parameter);
+        if (node == null || node.getChildCount() > 0) {
+            return null;
+        }
+        String expression = evaluateExpression(node.getValue()) != null ? node.getValue() : node.getAttribute("default-value");
+        return undefinedIn(expression, 0);
+    }
+
+    private static final java.util.regex.Pattern PROPERTY = java.util.regex.Pattern.compile("\\$\\{([^}]+)}");
+
+    private String undefinedIn(String expression, int depth) throws NotCacheableException {
+        if (expression == null || depth > 10) {
+            return null;
+        }
+        java.util.regex.Matcher m = PROPERTY.matcher(expression);
+        while (m.find()) {
+            // A value of the model is read as the model holds it: Maven's evaluator evaluates what it finds
+            // there again, and makes a property nothing defines "null" in it.
+            Object value;
+            try {
+                value = m.group(1).startsWith("project.")
+                        ? org.codehaus.plexus.util.introspection.ReflectionValueExtractor.evaluate(m.group(1), project)
+                        : evaluateExpression(m.group());
+            } catch (Exception e) {
+                value = evaluateExpression(m.group());
+            }
+            if (value == null) {
+                return m.group();
+            }
+            if (value instanceof String text && text.contains("${")) {
+                String inner = undefinedIn(text, depth + 1);
+                if (inner != null) {
+                    return inner;
+                }
+            }
+        }
+        return null;
+    }
+
     public Object evaluateExpression(String expression) throws NotCacheableException {
         if (expression == null) {
             return null;

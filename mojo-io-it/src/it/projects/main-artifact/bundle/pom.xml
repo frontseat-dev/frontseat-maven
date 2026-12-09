@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>com.example.main</groupId>
+    <artifactId>main-artifact</artifactId>
+    <version>${revision}</version>
+  </parent>
+  <artifactId>bundle</artifactId>
+  <packaging>bundle</packaging>
+  <build>
+    <plugins>
+      <!-- A packaging of an extension: its lifecycle mapping is the plugin's. -->
+      <plugin>
+        <groupId>org.apache.felix</groupId>
+        <artifactId>maven-bundle-plugin</artifactId>
+        <version>5.1.9</version>
+        <extensions>true</extensions>
+      </plugin>
+    </plugins>
+  </build>
+</project>

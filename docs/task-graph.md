@@ -73,6 +73,9 @@ Maven line that fetched, or read the fetch as `maven.repo.local.tail`, which eit
     "dependsOn": ["com.example:parent", "com.example:lib-core"],   // reactor edges
     "poms": ["{projectRoot}/pom.xml", "{workspaceRoot}/pom.xml"],   // pom and in-workspace ancestors
     "buildDirectory": "{projectRoot}/target",  // where the project's build writes
+    "mainArtifact": {                       // null for a POM's project (below)
+      "execution": "org.apache.maven.plugins:maven-jar-plugin:3.4.1:jar@default-jar",
+      "path": "{projectRoot}/target/app-1.0.jar", "kind": "file", "reason": null },
     "loadFiles": [],                       // files build extensions read while the project loads (see below)
     "configurationReferences": [],         // reactor projects named in plugin configuration
     "reactorReferences": [],               // every reactor project a task needs: add them to -pl
@@ -93,7 +96,7 @@ Maven line that fetched, or read the fetch as `maven.repo.local.tail`, which eit
         { "name": "compileSourceRoots", "kind": "files", "paths": ["{projectRoot}/src/main/java"], "includes": [], "excludes": [] },
         { "name": "compilePath", "kind": "classpath", "scope": "compile" }
       ],
-      "outputs": [ { "name": "outputDirectory", "path": "{projectRoot}/target/classes", "includes": ["**/*.class"], "excludes": [] } ],
+      "outputs": [ { "name": "outputDirectory", "path": "{projectRoot}/target/classes", "kind": "directory", "includes": ["**/*.class"], "excludes": [] } ],
       "stateFile": "{projectRoot}/target/mojo-io/state/maven-compiler-plugin-compile-default-compile.state"
     }],
     "resolved": [{                         // with mojoio.resolve only
@@ -106,6 +109,22 @@ Maven line that fetched, or read the fetch as `maven.repo.local.tail`, which eit
   }]
 }
 ```
+
+### The main artifact
+
+`mainArtifact` is what a project's packaging leaves as its main artifact: the one output of the execution
+Maven binds to the package phase for that packaging, by its lifecycle mapping (the mapping of an
+extension's packaging, such as `bundle` or Tycho's, included), resolved as that execution is configured.
+Maven names such an execution `default-<goal>`, and a project configures it by that id, so a classifier or
+an `outputDirectory` on `default-jar` is in the path. It is `null` where the packaging binds nothing to
+package (`pom`). Where it cannot be said, `path` is `null` and `reason` says why:
+
+- the execution has no plugin-io declaration (`war`, `bundle`, Tycho's packagings, unless one is added);
+- it is not described, as where a property nothing defines before the build runs names the file: Maven
+  makes such a property `null`, and a mojo may set it when the build runs;
+- it may be skipped, or the executions write no one output.
+
+Not held: a property the POM defines that a mojo overrides when the build runs.
 
 ### Placeholders
 

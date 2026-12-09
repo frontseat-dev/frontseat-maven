@@ -36,6 +36,18 @@
         "version": { "type": "string" },
         "path": { "type": "string", "description": "Project directory relative to the workspace root; \"\" for the root." },
         "packaging": { "type": "string" },
+        "buildDirectory": { "type": "string", "description": "Where the project's build writes: what a build system keeps of a task, beside its outputs." },
+        "mainArtifact": {
+          "type": ["object", "null"],
+          "required": ["execution", "path", "kind", "reason"],
+          "properties": {
+            "execution": { "type": ["string", "null"], "description": "The execution that writes it: one Maven binds to the package phase for the project's packaging, by its lifecycle mapping (default-<goal>)." },
+            "path": { "type": ["string", "null"], "description": "Its one output, resolved as the execution is configured; null where it cannot be said." },
+            "kind": { "enum": ["file", "directory", null] },
+            "reason": { "type": ["string", "null"], "description": "Why no path is said: the execution has no declaration, is not described (a property nothing defines before the build runs names it), may be skipped, or the executions write no one output." }
+          },
+          "description": "What the project's packaging leaves as its main artifact: the output of the execution its packaging binds to package. Null where the packaging binds nothing to package (pom)."
+        },
         "dependsOn": { "type": "array", "items": { "type": "string" }, "description": "ids of reactor projects this one depends on directly (dependencies, parent, plugins)." },
         "poms": { "type": "array", "items": { "type": "string" }, "description": "This project's pom and its ancestors inside the workspace." },
         "dependencies": { "type": "array", "items": { "type": "object", "properties": { "id": { "type": "string" }, "scope": { "type": "string" }, "type": { "type": "string" }, "classifier": { "type": ["string", "null"] } } }, "description": "Direct reactor dependencies with their Maven scope, type and classifier: what the lifecycle's dependencies-links point at. One with a classifier (tests, sources, …) or a type other than a plain jar (test-jar, java-source, war, zip, …) only exists once the upstream project is packaged: it needs the upstream package task." },
@@ -101,10 +113,11 @@
     },
     "output": {
       "type": "object",
-      "required": ["name", "path"],
+      "required": ["name", "path", "kind"],
       "properties": {
         "name": { "type": "string" },
         "path": { "type": "string", "description": "A file, or a directory narrowed by includes/excludes." },
+        "kind": { "enum": ["file", "directory"], "description": "Whether the execution writes a file at path, or files beneath it." },
         "observed": { "type": "boolean", "description": "Known only after the run: the build system stores what the execution wrote under this path." },
         "includes": { "type": "array", "items": { "type": "string" } },
         "excludes": { "type": "array", "items": { "type": "string" } }
