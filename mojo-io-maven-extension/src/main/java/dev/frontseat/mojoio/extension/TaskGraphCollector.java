@@ -148,10 +148,14 @@ public class TaskGraphCollector {
         boolean undeclaredBefore = false;
         Map<MojoExecution, java.util.function.Function<String, Object>> evaluators = new java.util.HashMap<>();
         Set<MojoExecution> skipped = new java.util.HashSet<>();
+        Map<MojoExecution, Boolean> emptyMayBeSkipped = new java.util.HashMap<>();
         for (MojoExecution m : executions) {
             Map<String, Object> e = execution(session, project, m, normalizer);
             ExecutionContext context = new ExecutionContext(session, project, m, normalizer);
-            Boolean skip = skip(context, undeclaredBefore);
+            Boolean skip = skip(context, undeclaredBefore, SKIPS);
+            // A packaging mojo that writes nothing where there is nothing to package (the jar plugin's
+            // skipIfEmpty): true, or not known.
+            emptyMayBeSkipped.put(m, !Boolean.FALSE.equals(skip(context, undeclaredBefore, Set.of("skipIfEmpty"))));
             e.put("skip", skip);
             if (Boolean.TRUE.equals(skip)) {
                 skipped.add(m);
@@ -173,7 +177,7 @@ public class TaskGraphCollector {
             list.add(e);
         }
         p.put("executions", list);
-        p.put("mainArtifact", mainArtifact(project, executions, list));
+        p.put("mainArtifact", mainArtifact(session, project, executions, list, emptyMayBeSkipped, normalizer));
         if (MojoIoConfig.from(session).resolve()) {
             try {
                 tycho.fetch(session, project, executions, skipped, evaluators);
@@ -195,7 +199,9 @@ public class TaskGraphCollector {
      * Maven 3.9.9 8e8579a9e7 and 4.0.0-rc-5 fb3ecaef88), and a project configures it by that id. Null where
      * the packaging binds nothing to package (a POM's); where its output cannot be said, no path, and why.
      */
-    Map<String, Object> mainArtifact(MavenProject project, List<MojoExecution> executions, List<Object> described) {
+    Map<String, Object> mainArtifact(MavenSession session, MavenProject project, List<MojoExecution> executions,
+                                     List<Object> described, Map<MojoExecution, Boolean> emptyMayBeSkipped,
+                                     PathNormalizer normalizer) {
         String packaging = project.getPackaging();
         Set<Plugin> mapped = lifecycles.getPluginsBoundByDefaultToAllLifecycles(packaging);
         if (mapped == null) {
@@ -213,6 +219,7 @@ public class TaskGraphCollector {
             return null;
         }
         String execution = null;
+        MojoExecution writer = null;
         Map<?, ?> written = null;
         boolean runs = false;
         for (int i = 0; i < executions.size(); i++) {
@@ -244,6 +251,7 @@ public class TaskGraphCollector {
                 }
                 written = output;
                 execution = id;
+                writer = m;
             }
         }
         if (!runs) {
@@ -251,6 +259,27 @@ public class TaskGraphCollector {
         }
         if (written == null) {
             return unknownArtifact(null, "no execution the packaging " + packaging + " binds to package writes an output");
+        }
+        // Classified, the file is attached to the project, and Maven's main artifact has no file.
+        ExecutionContext context = new ExecutionContext(session, project, writer, normalizer);
+        try {
+            if (writer.getMojoDescriptor() != null && writer.getMojoDescriptor().getParameterMap().containsKey("classifier")) {
+                Object classifier = context.parameter("classifier");
+                if (classifier != null && !classifier.toString().isBlank()) {
+                    return unknownArtifact(execution, execution + " is classified (" + classifier
+                            + "): what it writes is attached, and is no main artifact");
+                }
+            }
+        } catch (NotCacheableException e) {
+            return unknownArtifact(execution, execution + "'s classifier is not known: " + e.getMessage());
+        }
+        if (emptyMayBeSkipped.getOrDefault(writer, false)) {
+            return unknownArtifact(execution, execution + " writes nothing where there is nothing to package"
+                    + " (skipIfEmpty), or may");
+        }
+        String path = (String) written.get("path");
+        if (!path.startsWith(TaskGraphFormat.PROJECT_ROOT + "/")) {
+            return unknownArtifact(execution, execution + " writes " + path + ", outside the project's directory");
         }
         Map<String, Object> artifact = new LinkedHashMap<>();
         artifact.put("execution", execution);
@@ -300,14 +329,14 @@ public class TaskGraphCollector {
     }
 
     /** The parameters a mojo is skipped by: Maven's plugins name their switch so. */
-    private static final Set<String> SKIPS = Set.of("skip", "skipTests", "skipITs", "skipExec", "skipMain");
+    static final Set<String> SKIPS = Set.of("skip", "skipTests", "skipITs", "skipExec", "skipMain");
 
     /**
      * Whether the execution is skipped: true where one of its switches ({@link #SKIPS}, a boolean) is
      * true as the build is configured, false where none is, and {@code null} where a switch reads a
      * property and a mojo before it, which nobody declared, may set that property when the build runs.
      */
-    static Boolean skip(ExecutionContext context, boolean undeclaredBefore) {
+    static Boolean skip(ExecutionContext context, boolean undeclaredBefore, Set<String> switches) {
         org.apache.maven.plugin.descriptor.MojoDescriptor descriptor = context.execution().getMojoDescriptor();
         if (descriptor == null || descriptor.getParameters() == null) {
             return null;
@@ -317,7 +346,7 @@ public class TaskGraphCollector {
                 && "tycho-surefire-plugin".equals(execution.getArtifactId());
         boolean unknown = false;
         for (org.apache.maven.plugin.descriptor.Parameter parameter : descriptor.getParameters()) {
-            if (!SKIPS.contains(parameter.getName())
+            if (!switches.contains(parameter.getName())
                     || !("boolean".equals(parameter.getType()) || "java.lang.Boolean".equals(parameter.getType()))) {
                 continue;
             }

@@ -64,6 +64,11 @@ public final class Outputs {
                     throw new NotCacheableException("'" + part + "' is made of " + undefined
                             + ", which nothing defines before the build runs: a mojo may set it");
                 }
+                String varying = ctx.varyingSource(part);
+                if (varying != null) {
+                    throw new NotCacheableException("'" + part + "' is made of " + varying
+                            + ", which differs each time the build runs, or wherever it runs");
+                }
             }
             m.reset();
             StringBuilder name = new StringBuilder();

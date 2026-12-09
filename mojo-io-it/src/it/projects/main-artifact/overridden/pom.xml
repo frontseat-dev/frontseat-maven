@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>com.example.main</groupId>
+    <artifactId>main-artifact</artifactId>
+    <version>${revision}</version>
+  </parent>
+  <artifactId>overridden</artifactId>
+  <properties>
+    <flavour>pom</flavour>
+  </properties>
+  <build>
+    <!-- The POM defines flavour, and a mojo sets it otherwise when the build runs: Maven names the jar
+         as the model was built. -->
+    <finalName>overridden-${flavour}</finalName>
+    <plugins>
+      <plugin>
+        <groupId>org.codehaus.mojo</groupId>
+        <artifactId>build-helper-maven-plugin</artifactId>
+        <version>3.6.1</version>
+        <executions>
+          <execution>
+            <id>flavour</id>
+            <phase>validate</phase>
+            <goals>
+              <goal>regex-property</goal>
+            </goals>
+            <configuration>
+              <name>flavour</name>
+              <value>pom</value>
+              <regex>pom</regex>
+              <replacement>mojo</replacement>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
+  </build>
+</project>

@@ -124,6 +124,15 @@ public final class ExecutionContext {
         return undefinedIn(expression, 0);
     }
 
+    /**
+     * What differs each time the build runs, or wherever it runs, that the parameter's value is made of as
+     * the POMs write it ({@code ${maven.build.timestamp}}, {@code ${env.…}}), or {@code null}: Maven fixes
+     * it when it builds the model, so what the dry run says of the value is not what a later build has.
+     */
+    public String varyingSource(String parameter) {
+        return new WrittenValues(project, execution).varying(parameter);
+    }
+
     private static final java.util.regex.Pattern PROPERTY = java.util.regex.Pattern.compile("\\$\\{([^}]+)}");
 
     private String undefinedIn(String expression, int depth) throws NotCacheableException {

@@ -112,19 +112,26 @@ Maven line that fetched, or read the fetch as `maven.repo.local.tail`, which eit
 
 ### The main artifact
 
-`mainArtifact` is what a project's packaging leaves as its main artifact: the one output of the execution
-Maven binds to the package phase for that packaging, by its lifecycle mapping (the mapping of an
+`mainArtifact` is what a project's packaging leaves as Maven's main artifact: the one output of the
+execution Maven binds to the package phase for that packaging, by its lifecycle mapping (the mapping of an
 extension's packaging, such as `bundle` or Tycho's, included), resolved as that execution is configured.
-Maven names such an execution `default-<goal>`, and a project configures it by that id, so a classifier or
-an `outputDirectory` on `default-jar` is in the path. It is `null` where the packaging binds nothing to
-package (`pom`). Where it cannot be said, `path` is `null` and `reason` says why:
+Maven names such an execution `default-<goal>`, and a project configures it by that id, so an
+`outputDirectory` on `default-jar`, or a `finalName` an active profile sets, is in the path. It is `null`
+where the packaging binds nothing to package (`pom`). Where no file can be said, `path` is `null` and
+`reason` says why:
 
-- the execution has no plugin-io declaration (`war`, `bundle`, Tycho's packagings, unless one is added);
-- it is not described, as where a property nothing defines before the build runs names the file: Maven
-  makes such a property `null`, and a mojo may set it when the build runs;
-- it may be skipped, or the executions write no one output.
+- the execution has no plugin-io declaration (`war`, `bundle`, Tycho's packagings, unless one is added),
+  does not run (rebound to no phase), is skipped or may be, or the executions write no one output;
+- it is not described, as where its file is named by a property nothing defines before the build runs
+  (Maven makes it `null`, and a mojo may set it), or by what Maven fixes when it builds the model and
+  differs each time, or wherever, the build runs (`${maven.build.timestamp}`, `${env.…}`), read as the
+  POMs write it;
+- it is classified: what it writes is attached, and Maven's main artifact has no file;
+- it writes nothing where there is nothing to package, or may (`skipIfEmpty`);
+- it writes outside the project's directory.
 
-Not held: a property the POM defines that a mojo overrides when the build runs.
+A property the POM defines that a mojo sets otherwise when the build runs names the file as the model
+was built: so does Maven (`MainArtifactIT`).
 
 ### Placeholders
 

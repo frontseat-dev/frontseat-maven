@@ -66,7 +66,7 @@ final class TestRuns {
         }
         boolean skipped;
         try {
-            skipped = Boolean.TRUE.equals(TaskGraphCollector.skip(new ExecutionContext(session, project, m, null), false));
+            skipped = Boolean.TRUE.equals(TaskGraphCollector.skip(new ExecutionContext(session, project, m, null), false, TaskGraphCollector.SKIPS));
         } catch (RuntimeException unsaid) {
             return null;
         }

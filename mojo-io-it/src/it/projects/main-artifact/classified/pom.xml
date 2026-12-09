@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>com.example.main</groupId>
+    <artifactId>main-artifact</artifactId>
+    <version>${revision}</version>
+  </parent>
+  <artifactId>classified</artifactId>
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-jar-plugin</artifactId>
+        <version>3.4.1</version>
+        <executions>
+          <!-- Classified, the jar is attached: the project has no main artifact of its file. -->
+          <execution>
+            <id>default-jar</id>
+            <configuration>
+              <classifier>core</classifier>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
+  </build>
+</project>

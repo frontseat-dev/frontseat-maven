@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>com.example.main</groupId>
+    <artifactId>main-artifact</artifactId>
+    <version>${revision}</version>
+  </parent>
+  <artifactId>stamped</artifactId>
+  <properties>
+    <stamp>${maven.build.timestamp}</stamp>
+    <maven.build.timestamp.format>yyyyMMddHHmmssSSS</maven.build.timestamp.format>
+  </properties>
+  <build>
+    <!-- When the model is built: each build names it otherwise. -->
+    <finalName>stamped-${stamp}</finalName>
+  </build>
+</project>

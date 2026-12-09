@@ -113,11 +113,11 @@
     },
     "output": {
       "type": "object",
-      "required": ["name", "path", "kind"],
+      "required": ["name", "path"],
       "properties": {
         "name": { "type": "string" },
         "path": { "type": "string", "description": "A file, or a directory narrowed by includes/excludes." },
-        "kind": { "enum": ["file", "directory"], "description": "Whether the execution writes a file at path, or files beneath it." },
+        "kind": { "enum": ["file", "directory"], "description": "Whether the execution writes a file at path, or files beneath it. Said from mojo-io 0.5.0 on." },
         "observed": { "type": "boolean", "description": "Known only after the run: the build system stores what the execution wrote under this path." },
         "includes": { "type": "array", "items": { "type": "string" } },
         "excludes": { "type": "array", "items": { "type": "string" } }

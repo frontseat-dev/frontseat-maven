@@ -15,6 +15,15 @@
     <module>plugin</module>
     <module>bundle</module>
     <module>unresolved</module>
+    <module>classified</module>
+    <module>outside</module>
+    <module>rebound</module>
+    <module>two-jars</module>
+    <module>empty</module>
+    <module>profiled</module>
+    <module>stamped</module>
+    <module>overridden</module>
+    <module>parsed</module>
   </modules>
 
   <properties>
