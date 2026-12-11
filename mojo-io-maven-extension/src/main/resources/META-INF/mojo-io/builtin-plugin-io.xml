@@ -49,6 +49,19 @@
     <mojo goal="regex-properties"/>
   </plugin>
 
+  <plugin groupId="org.codehaus.mojo" artifactId="flatten-maven-plugin">
+    <mojo goal="flatten">
+      <inputs>
+        <projectModel/>
+        <files expression="${project.file}"/>
+      </inputs>
+      <outputs>
+        <file parameter="outputDirectory" name="{flattenedPomFilename}"/>
+      </outputs>
+    </mojo>
+    <mojo goal="clean" cacheable="false" reason="deletes the flattened POM; nothing to cache"/>
+  </plugin>
+
   <plugin groupId="org.apache.maven.plugins" artifactId="maven-compiler-plugin">
     <mojo goal="compile">
       <inputs>

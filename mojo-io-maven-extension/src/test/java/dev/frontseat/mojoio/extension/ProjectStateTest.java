@@ -1,6 +1,7 @@
 package dev.frontseat.mojoio.extension;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -73,6 +74,26 @@ class ProjectStateTest {
         assertEquals("/work/p/target/x", replayed.getContextValue("plain"));
         assertEquals("OSGI-INF/a.xml", other.context.get("DeclarativeServicesMojoHeader"));
         assertTrue(diff.stream().allMatch(r -> ProjectState.holds(r, replayed, n)));
+    }
+
+    /** flatten-maven-plugin with updatePomFile: the flattened POM is what later mojos install and deploy. */
+    @Test
+    void aReplacedPomFileIsRecordedAndReplayed() throws Exception {
+        MavenProject project = project();
+        ProjectState before = ProjectState.capture(project, false);
+        project.setPomFile(new File("/work/p/.flattened-pom.xml"));
+        List<StateChange> diff = before.diff(ProjectState.capture(project, false), n);
+        assertEquals(List.of(new StateChange("pomFile", "", "@@BASEDIR@@/.flattened-pom.xml")), diff);
+
+        // Another checkout, another Maven process: the project was loaded from its pom.xml again.
+        PathNormalizer elsewhere = new PathNormalizer(Path.of("/other/p"), Path.of("/other"), Path.of("/m2"));
+        MavenProject replayed = new MavenProject(new Model());
+        replayed.setFile(new File("/other/p/pom.xml"));
+        assertFalse(ProjectState.holds(diff.get(0), replayed, elsewhere));
+        ProjectState.apply(diff, replayed, elsewhere, null);
+        assertEquals(new File("/other/p/.flattened-pom.xml").getAbsoluteFile(), replayed.getFile().getAbsoluteFile());
+        assertEquals(new File("/other/p").getAbsoluteFile(), replayed.getBasedir().getAbsoluteFile());
+        assertTrue(ProjectState.holds(diff.get(0), replayed, elsewhere));
     }
 
     @Test

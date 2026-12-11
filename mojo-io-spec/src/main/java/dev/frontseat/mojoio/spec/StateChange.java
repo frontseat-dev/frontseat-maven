@@ -8,6 +8,7 @@ package dev.frontseat.mojoio.spec;
  *   <li>{@code property}: name = property, value = new value;</li>
  *   <li>{@code propertyRemoved}: name = property;</li>
  *   <li>{@code artifactFile}: value = the project's main artifact file;</li>
+ *   <li>{@code pomFile}: value = the project's POM file;</li>
  *   <li>{@code attachedArtifact}: name = {@code type:classifier}, value = the attached file.</li>
  * </ul>
  *
