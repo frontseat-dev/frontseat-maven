@@ -2,6 +2,7 @@
 
 Mojos change the in-memory Maven project as well as files. For example:
 - the compiler adds a generated-sources root and sets the artifact file;
+- flatten-maven-plugin makes the flattened POM the project's POM file;
 - JaCoCo sets `argLine`.
 
 Later mojos, and downstream modules, depend on those changes, but they're lost whenever a mojo
@@ -33,6 +34,7 @@ change property argLine -javaagent%3A%40%40M2REPO%40%40%2F...%3Ddestfile%3D%40%4
 | `change property <name> <value>` | Set a project property. |
 | `change propertyRemoved <name> <_>` | Removed a project property. |
 | `change artifactFile <_> <path>` | Set the main artifact file. |
+| `change pomFile <_> <path>` | Set the project's POM file, the one that is installed and deployed (e.g. flatten-maven-plugin's flattened POM). |
 | `change attachedArtifact <type>:<classifier> <path>` | Attached an artifact (e.g. `test-jar:tests`, `java-source:sources`). |
 | `change systemProperty <name> <value>` / `change systemPropertyRemoved <name> <_>` | Set or cleared a JVM system property (a hook handing data to later mojos). JVM/runtime properties are not recorded. |
 | `change contextValue <name> <value>` | Set a text value in the project context (`MavenProject#setContextValue`). A name `@<class>#<key>` is a value in the context of the object of that class kept there: Eclipse Tycho's `ReactorProject`, through which its mojos hand values to later ones (the declarative services header). Other context values are not recorded. |

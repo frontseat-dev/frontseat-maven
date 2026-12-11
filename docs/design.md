@@ -108,10 +108,11 @@ boundaries. As a result:
 ### Project state
 
 `ProjectState` captures compile and test source roots, resources, properties, the artifact file,
-attached artifacts, project context values and (in sequential builds) system properties. Replayable
-diffs are: added source roots, property set/remove, the artifact file, newly attached artifacts,
-context values and system properties. Removed source roots, changed resources and replaced
-attachments make the recorded state incomplete instead of being dropped.
+the POM file, attached artifacts, project context values and (in sequential builds) system
+properties. Replayable diffs are: added source roots, property set/remove, the artifact file, the
+POM file, newly attached artifacts, context values and system properties. Removed source roots,
+changed resources and replaced attachments make the recorded state incomplete instead of being
+dropped.
 
 **Main risk:** a mojo can change things the diff can't see: static fields, the session. That is what
 declarations are for. A mojo known to do this is declared `cacheable="false"` with a reason. We don't

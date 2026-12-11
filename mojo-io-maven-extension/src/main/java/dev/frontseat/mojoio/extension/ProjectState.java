@@ -34,6 +34,7 @@ final class ProjectState {
     static final String PROPERTY = "property";
     static final String PROPERTY_REMOVED = "propertyRemoved";
     static final String ARTIFACT_FILE = "artifactFile";
+    static final String POM_FILE = "pomFile";
     static final String ATTACHED_ARTIFACT = "attachedArtifact";
     static final String SYSTEM_PROPERTY = "systemProperty";
     static final String SYSTEM_PROPERTY_REMOVED = "systemPropertyRemoved";
@@ -55,6 +56,7 @@ final class ProjectState {
     private final List<String> testResources;
     private final Map<String, String> properties;
     private final String artifactFile;
+    private final String pomFile;
     private final Map<String, String> systemProperties;
     /** Text values of the project context, and of the contexts of objects kept in it. */
     private final Map<String, String> contextValues;
@@ -72,6 +74,7 @@ final class ProjectState {
         project.getProperties().forEach((k, v) -> properties.put(String.valueOf(k), String.valueOf(v)));
         File file = project.getArtifact() == null ? null : project.getArtifact().getFile();
         artifactFile = file == null ? null : file.getAbsolutePath();
+        pomFile = project.getFile() == null ? null : project.getFile().getAbsolutePath();
         systemProperties = new TreeMap<>();
         (trackSystemProperties ? System.getProperties() : new java.util.Properties()).forEach((k, v) -> {
             String name = String.valueOf(k);
@@ -150,6 +153,9 @@ final class ProjectState {
         if (!Objects.equals(artifactFile, after.artifactFile)) {
             records.add(new StateChange(ARTIFACT_FILE, "", n.normalize(after.artifactFile)));
         }
+        if (!Objects.equals(pomFile, after.pomFile)) {
+            records.add(new StateChange(POM_FILE, "", n.normalize(after.pomFile)));
+        }
         after.systemProperties.forEach((k, v) -> {
             if (!Objects.equals(systemProperties.get(k), v)) {
                 records.add(new StateChange(SYSTEM_PROPERTY, k, n.normalize(v)));
@@ -190,6 +196,7 @@ final class ProjectState {
                 case PROPERTY -> project.getProperties().setProperty(r.name(), value);
                 case PROPERTY_REMOVED -> project.getProperties().remove(r.name());
                 case ARTIFACT_FILE -> project.getArtifact().setFile(value == null ? null : new File(value));
+                case POM_FILE -> project.setPomFile(value == null ? null : new File(value));
                 case ATTACHED_ARTIFACT -> attach(project, r.name(), value, helper);
                 case SYSTEM_PROPERTY -> System.setProperty(r.name(), value);
                 case SYSTEM_PROPERTY_REMOVED -> System.clearProperty(r.name());
@@ -209,6 +216,7 @@ final class ProjectState {
             case PROPERTY_REMOVED -> !project.getProperties().containsKey(r.name());
             case ARTIFACT_FILE -> project.getArtifact() != null && project.getArtifact().getFile() != null
                     && project.getArtifact().getFile().getAbsolutePath().equals(value);
+            case POM_FILE -> project.getFile() != null && project.getFile().getAbsolutePath().equals(value);
             case ATTACHED_ARTIFACT -> project.getAttachedArtifacts().stream().anyMatch(a ->
                     attachmentId(a.getType(), a.getClassifier()).equals(r.name()));
             case SYSTEM_PROPERTY -> Objects.equals(System.getProperty(r.name()), value);
