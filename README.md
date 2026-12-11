@@ -78,6 +78,7 @@ every time.
 | `maven-source-plugin` | `test-jar-no-fork` | ✅ | 3.3.1 | 3.2.1, 3.3.0, 3.3.1 | test sources jar, attached artifact | |
 | `maven-resources-plugin` | `copy-resources` | 🟡 | | 3.1.0 – 3.3.1 | copied files | Resources written in the plugin configuration are supported. |
 | `build-helper-maven-plugin` | `parse-version`, `regex-property`, `regex-properties` | ✅ (`parse-version`) | 3.6.1 | 3.6.0, 3.6.1 | project properties | Only compute properties from their configuration. |
+| `flatten-maven-plugin` | `flatten` | ✅ | 1.7.3 | 1.2.7, 1.3.0, 1.4.1, 1.5.0, 1.6.0, 1.7.0, 1.7.3 | the flattened POM, POM file | With `updatePomFile`, later tasks package and publish the flattened POM from replayed state. Not supported: `flattenDependencyMode=all`. `clean` is not cacheable. |
 | `maven-source-plugin` | `jar-no-fork` | ✅ | 3.3.1 | 3.2.1, 3.3.0, 3.3.1 | sources jar, attached artifact | The forking `jar` goal is not cacheable (it forks a lifecycle with undeclared mojos); use `jar-no-fork`. |
 | `jacoco-maven-plugin` | `prepare-agent` | ✅ | 0.8.12 | 0.8.7, 0.8.10, 0.8.12, 0.8.13, 0.8.14 | `argLine` | Replaying its state needs the agent jar in the local repository; without it the state is not replayed and the build says so. |
 | `jacoco-maven-plugin` | `check` | ✅ | 0.8.12 | 0.8.7, 0.8.10, 0.8.12, 0.8.13, 0.8.14 | nothing (fails the build when rules aren't met) | |

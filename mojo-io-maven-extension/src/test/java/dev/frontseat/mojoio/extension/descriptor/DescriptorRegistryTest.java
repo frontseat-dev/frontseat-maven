@@ -43,6 +43,8 @@ class DescriptorRegistryTest {
                 "org.codehaus.mojo:build-helper-maven-plugin:regex-property",
                 "org.codehaus.mojo:build-helper-maven-plugin:regex-properties",
                 "org.jacoco:jacoco-maven-plugin:check",
+                "org.codehaus.mojo:flatten-maven-plugin:flatten",
+                "org.codehaus.mojo:flatten-maven-plugin:clean",
                 "org.apache.maven.plugins:maven-compiler-plugin:compile",
                 "org.apache.maven.plugins:maven-compiler-plugin:testCompile",
                 "org.apache.maven.plugins:maven-surefire-plugin:test",
