@@ -111,12 +111,15 @@ class ReleaseFilesIT {
         Files.writeString(pom, Files.readString(pom).replace("<revision>0.1.0</revision>", "")
                 .replace("</properties>", "</properties>\n  <profiles><profile><id>versioned</id>"
                         + "<activation><activeByDefault>true</activeByDefault></activation>"
-                        + "<properties><revision>0.1.0</revision></properties></profile></profiles>"));
+                        + "<properties><revision>0.1.0</revision></properties></profile>"
+                        + "<profile><id>dev</id><properties><revision>0.1.0</revision></properties></profile>"
+                        + "</profiles>"));
         build.run("package", "-Drevision=2.0.0", "-Dmojoio.only=com.example.samples:ci-friendly",
                 "-Dmojoio.release.version=2.0.0", "-Dmojoio.release.pom=released/ci-friendly.pom");
         String said = Files.readString(build.dir().resolve("released/ci-friendly.pom"));
-        assertTrue(said.contains("<revision>2.0.0</revision>"), said);
         assertFalse(said.contains("0.1.0"), said);
+        // Its own properties too, as the build had it whatever profile is active, and each profile's.
+        assertEquals(3, said.split("<revision>2.0.0</revision>", -1).length - 1, said);
 
         MavenBuild undefined = MavenBuild.checkout("ci-friendly", "release-files", "undefined");
         Path bare = undefined.dir().resolve("pom.xml");

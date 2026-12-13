@@ -3,7 +3,6 @@ package dev.frontseat.mojoio.extension;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -64,9 +63,8 @@ final class ReleaseFiles {
      * Writes the POM of {@code project} to {@code to}, where it is asked for: as its file says it, but where
      * its version, or its parent's, is made of Maven's CI-friendly properties, which it says as Maven built
      * the project, so that whoever reads it from a repository reads the version it is published at; and
-     * each of those properties the build was told ({@code user}) is said as it was told, wherever the POM
-     * defines it (a profile's among it), and in its own properties where it is used and defined nowhere in
-     * it. It is read and written in the encoding it says. A POM of another model than Maven 3's (4.0.0) is
+     * each of those properties the build was told ({@code user}) is said as it was told in its own
+     * properties, as the build had it whatever profile is active, and in each profile that defines it. It is read and written in the encoding it says. A POM of another model than Maven 3's (4.0.0) is
      * refused by name in a release ({@code release}): Maven 4 publishes a consumer POM made of it, which this
      * does not make; a build that is no release writes it as it is.
      */
@@ -95,23 +93,17 @@ final class ReleaseFiles {
                 && project.getModel().getParent() != null) {
             model.getParent().setVersion(project.getModel().getParent().getVersion());
         }
-        String written = new String(Files.readAllBytes(file), StandardCharsets.ISO_8859_1);
         for (String property : new String[] {"revision", "sha1", "changelist"}) {
             String told = user.getProperty(property);
             if (told == null) {
                 continue;
             }
-            boolean defined = model.getProperties().containsKey(property);
             for (Profile profile : model.getProfiles()) {
                 if (profile.getProperties().containsKey(property)) {
                     profile.getProperties().setProperty(property, told);
-                    defined = true;
                 }
             }
-            if (model.getProperties().containsKey(property)
-                    || (!defined && written.contains("${" + property + "}"))) {
-                model.getProperties().setProperty(property, told);
-            }
+            model.getProperties().setProperty(property, told);
         }
         Files.createDirectories(to.getParent());
         try (OutputStream out = Files.newOutputStream(to)) {
