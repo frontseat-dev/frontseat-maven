@@ -38,10 +38,21 @@ import org.apache.maven.execution.MavenSession;
  *       mojos run ({@code mojoio.only}) and whose own version is another is refused by name before anything
  *       runs ({@link ReleaseVersion}); {@code 0.0.0-dev}, what a build that is no release is given, checks
  *       nothing.</li>
+ *   <li>{@code mojoio.release.unserved} (default unset): comma-separated project ids
+ *       ({@code groupId:artifactId}) a build system does not release. Told a release's version, other than
+ *       {@code 0.0.0-dev}, the build is refused by name before anything runs ({@link ReleaseFiles#unserved}).</li>
+ *   <li>{@code mojoio.release.artifact} (default unset): where the main artifact of the one project whose
+ *       mojos run ({@code mojoio.only}) is copied once the build has passed, by a name of the build system's
+ *       own ({@link ReleaseFiles}).</li>
+ *   <li>{@code mojoio.release.pom} (default unset): where that project's POM is written once the build has
+ *       passed, as its file says it, with the version Maven built it at in place of what Maven's CI-friendly
+ *       properties ({@code ${revision}}, {@code ${sha1}}, {@code ${changelist}}) say in its version and its
+ *       parent's: the POM a repository is given beside its main artifact ({@link ReleaseFiles#pom}).</li>
  * </ul>
  */
 public record MojoIoConfig(boolean enabled, boolean state, List<Path> graphOutputs, boolean resolve,
-                           java.util.Set<String> only, Granularity granularity, String releaseVersion) {
+                           java.util.Set<String> only, Granularity granularity, String releaseVersion,
+                           java.util.Set<String> releaseUnserved, Path releaseArtifact, Path releasePom) {
 
     /** How the task graph groups a project's executions into tasks. */
     public enum Granularity { PHASE, STAGE, MODULE }
@@ -72,7 +83,19 @@ public record MojoIoConfig(boolean enabled, boolean state, List<Path> graphOutpu
                 java.util.Set.of(get(user, system, "mojoio.only", "").split("\\s*,\\s*")).stream()
                         .filter(x -> !x.isBlank()).collect(java.util.stream.Collectors.toUnmodifiableSet()),
                 Granularity.valueOf(get(user, system, "mojoio.graph.granularity", "stage").toUpperCase(java.util.Locale.ROOT)),
-                get(user, system, "mojoio.release.version", null));
+                get(user, system, "mojoio.release.version", null),
+                ids(get(user, system, "mojoio.release.unserved", "")),
+                path(base, get(user, system, "mojoio.release.artifact", null)),
+                path(base, get(user, system, "mojoio.release.pom", null)));
+    }
+
+    private static java.util.Set<String> ids(String list) {
+        return java.util.Arrays.stream(list.split("\\s*,\\s*")).filter(x -> !x.isBlank())
+                .collect(java.util.stream.Collectors.toCollection(java.util.TreeSet::new));
+    }
+
+    private static Path path(Path base, String file) {
+        return file == null ? null : base.resolve(file).toAbsolutePath().normalize();
     }
 
     private static String get(Properties user, Properties system, String name, String def) {
