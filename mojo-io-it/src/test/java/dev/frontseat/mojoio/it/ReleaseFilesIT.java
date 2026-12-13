@@ -146,4 +146,19 @@ class ReleaseFilesIT {
             assertEquals(1, listed.count());
         }
     }
+
+    /**
+     * A POM project's POM is written alone by a build of its validate phase, where a build system ships it, in
+     * a release it refuses, and every other build packages it.
+     */
+    @Test
+    void aPomProjectsPomIsWrittenByItsValidatePhase() throws IOException {
+        MavenBuild build = MavenBuild.checkout("basic-multimodule", "release-files", "pom-project");
+        build.run("validate", "-N", "-Dmojoio.only=com.example.samples:basic-multimodule",
+                "-Dmojoio.release.version=0.0.0-dev",
+                "-Dmojoio.release.unserved=com.example.samples:basic-multimodule",
+                "-Dmojoio.release.pom=released/basic-multimodule.pom");
+        String pom = Files.readString(build.dir().resolve("released/basic-multimodule.pom"));
+        assertTrue(pom.contains("<packaging>pom</packaging>"), pom);
+    }
 }
