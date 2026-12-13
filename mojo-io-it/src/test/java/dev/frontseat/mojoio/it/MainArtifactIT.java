@@ -93,12 +93,34 @@ class MainArtifactIT {
         assertEquals(List.of("parsed-2.jar"), jars(build.dir().resolve("parsed")));
     }
 
+    /**
+     * Where a deploy publishes is said as the effective model says it: inherited from the parent, its URL
+     * interpolated, and a repository a project says of its own in place of its parent's. A Tycho bundle,
+     * whose model says none, says none.
+     */
+    @Test
+    void whereADeployPublishesIsSaidAsTheEffectiveModelSaysIt() throws Exception {
+        MavenBuild build = MavenBuild.checkout(PROJECT, "main-artifact-deployed", "a");
+        JsonNode graph = TaskGraph.export(build, "verify");
+        JsonNode plain = TaskGraph.project(graph, "plain").get("distributionManagement");
+        assertEquals("releases", plain.get("repository").get("id").asText(), plain.toString());
+        assertEquals("https://repo.example.com/maven/releases", plain.get("repository").get("url").asText());
+        assertEquals("https://repo.example.com/maven/snapshots", plain.get("snapshotRepository").get("url").asText());
+        JsonNode moved = TaskGraph.project(graph, "moved").get("distributionManagement");
+        assertEquals("moved-releases", moved.get("repository").get("id").asText(), moved.toString());
+        assertEquals("https://moved.example.com/releases", moved.get("repository").get("url").asText());
+        assertEquals("snapshots", moved.get("snapshotRepository").get("id").asText(), moved.toString());
+    }
+
     /** A bundle of a Tycho reactor: Tycho's packaging, which no declaration describes, is said unknown. */
     @Test
     void aTychoBundlesMainArtifactIsSaidToBeUnknown() throws Exception {
         assumeFalse(MavenBuild.daemon(), "mvnd refuses a fetch of Tycho's: see TychoIT");
         MavenBuild build = MavenBuild.checkout("tycho-mirror", "main-artifact-tycho", "a");
-        unknown(TaskGraph.export(build, "verify"), "hello.bundle", "tycho-packaging-plugin");
+        JsonNode graph = TaskGraph.export(build, "verify");
+        unknown(graph, "hello.bundle", "tycho-packaging-plugin");
+        assertTrue(TaskGraph.project(graph, "hello.bundle").get("distributionManagement").isNull(),
+                "a model that says no repository");
     }
 
     private static JsonNode main(JsonNode graph, String project) {

@@ -85,6 +85,7 @@ public class TaskGraphCollector {
         p.put("buildDirectory", path(normalizer, Path.of(project.getBuild().getDirectory())));
         // Said once every execution is described, below; here for its place in the project.
         p.put("mainArtifact", null);
+        p.put("distributionManagement", distributionManagement(project));
         List<String> dependsOn = new ArrayList<>();
         for (MavenProject upstream : session.getProjectDependencyGraph().getUpstreamProjects(project, false)) {
             dependsOn.add(upstream.getGroupId() + ":" + upstream.getArtifactId());
@@ -190,6 +191,32 @@ public class TaskGraphCollector {
         List<Object> projects = (List<Object>) graph.get("projects");
         projects.add(p);
         LOG.info("[mojo-io] GRAPH {}: {} execution(s) described, none run", project.getArtifactId(), list.size());
+    }
+
+    /**
+     * Where a deploy of the project publishes, as its effective model says: the repository of its releases
+     * and of its snapshots, each by the id a settings file's server is matched by and its URL, as inherited
+     * and interpolated. Null where the model says neither; a repository it does not say is null.
+     */
+    static Map<String, Object> distributionManagement(MavenProject project) {
+        org.apache.maven.model.DistributionManagement distribution = project.getModel().getDistributionManagement();
+        if (distribution == null || distribution.getRepository() == null && distribution.getSnapshotRepository() == null) {
+            return null;
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("repository", repository(distribution.getRepository()));
+        out.put("snapshotRepository", repository(distribution.getSnapshotRepository()));
+        return out;
+    }
+
+    private static Map<String, Object> repository(org.apache.maven.model.DeploymentRepository repository) {
+        if (repository == null) {
+            return null;
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("id", repository.getId());
+        out.put("url", repository.getUrl());
+        return out;
     }
 
     /**

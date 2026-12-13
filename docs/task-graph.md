@@ -76,6 +76,9 @@ Maven line that fetched, or read the fetch as `maven.repo.local.tail`, which eit
     "mainArtifact": {                       // null for a POM's project (below)
       "execution": "org.apache.maven.plugins:maven-jar-plugin:3.4.1:jar@default-jar",
       "path": "{projectRoot}/target/app-1.0.jar", "kind": "file", "reason": null },
+    "distributionManagement": {             // null where the model says neither (below)
+      "repository": { "id": "github", "url": "https://maven.pkg.github.com/example/app" },
+      "snapshotRepository": null },
     "loadFiles": [],                       // files build extensions read while the project loads (see below)
     "configurationReferences": [],         // reactor projects named in plugin configuration
     "reactorReferences": [],               // every reactor project a task needs: add them to -pl
@@ -132,6 +135,14 @@ where the packaging binds nothing to package (`pom`). Where no file can be said,
 
 A property the POM defines that a mojo sets otherwise when the build runs names the file as the model
 was built: so does Maven (`MainArtifactIT`).
+
+### Where a deploy publishes
+
+`distributionManagement` is where a deploy of the project publishes, as its effective model says: its
+`repository` and `snapshotRepository`, each by the `id` a settings file's server is matched by and its `url`,
+inherited from its parents and interpolated as Maven builds the model. A repository the model does not say is
+`null`, and so is `distributionManagement` where it says neither. What a command line gives a deploy instead
+(`altDeploymentRepository`) is no part of the model, and not said.
 
 ### Placeholders
 

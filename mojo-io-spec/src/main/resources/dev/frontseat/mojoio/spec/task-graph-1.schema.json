@@ -28,6 +28,15 @@
     }
   },
   "$defs": {
+    "deploymentRepository": {
+      "type": ["object", "null"],
+      "required": ["id", "url"],
+      "properties": {
+        "id": { "type": ["string", "null"], "description": "The id a settings file's server is matched by." },
+        "url": { "type": ["string", "null"] }
+      },
+      "description": "A repository a deploy publishes to; null where the model does not say it."
+    },
     "project": {
       "type": "object",
       "required": ["id", "path", "packaging", "dependsOn", "poms", "executions"],
@@ -47,6 +56,15 @@
             "reason": { "type": ["string", "null"], "description": "Why no path is said: the execution has no declaration, is not described (a property nothing defines before the build runs names it), may be skipped, or the executions write no one output." }
           },
           "description": "What the project's packaging leaves as its main artifact: the output of the execution its packaging binds to package. Null where the packaging binds nothing to package (pom)."
+        },
+        "distributionManagement": {
+          "type": ["object", "null"],
+          "required": ["repository", "snapshotRepository"],
+          "properties": {
+            "repository": { "$ref": "#/$defs/deploymentRepository" },
+            "snapshotRepository": { "$ref": "#/$defs/deploymentRepository" }
+          },
+          "description": "Where a deploy of the project publishes, as its effective model says (inherited and interpolated). Null where the model says neither repository."
         },
         "dependsOn": { "type": "array", "items": { "type": "string" }, "description": "ids of reactor projects this one depends on directly (dependencies, parent, plugins)." },
         "poms": { "type": "array", "items": { "type": "string" }, "description": "This project's pom and its ancestors inside the workspace." },

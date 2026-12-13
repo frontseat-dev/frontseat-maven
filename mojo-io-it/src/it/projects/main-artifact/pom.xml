@@ -26,7 +26,20 @@
     <module>parsed</module>
   </modules>
 
+  <!-- Where a deploy publishes, inherited, and named by a property. -->
+  <distributionManagement>
+    <repository>
+      <id>releases</id>
+      <url>${repository.base}/releases</url>
+    </repository>
+    <snapshotRepository>
+      <id>snapshots</id>
+      <url>${repository.base}/snapshots</url>
+    </snapshotRepository>
+  </distributionManagement>
+
   <properties>
+    <repository.base>https://repo.example.com/maven</repository.base>
     <revision>2.1.0</revision>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <maven.compiler.release>17</maven.compiler.release>

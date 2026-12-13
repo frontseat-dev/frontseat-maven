@@ -7,6 +7,13 @@
     <version>${revision}</version>
   </parent>
   <artifactId>moved</artifactId>
+  <!-- A repository of its own; its parent's snapshots are inherited. -->
+  <distributionManagement>
+    <repository>
+      <id>moved-releases</id>
+      <url>https://moved.example.com/releases</url>
+    </repository>
+  </distributionManagement>
   <build>
     <plugins>
       <plugin>
