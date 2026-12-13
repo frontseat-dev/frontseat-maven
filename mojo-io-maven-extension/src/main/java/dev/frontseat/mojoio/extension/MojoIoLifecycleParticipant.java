@@ -136,6 +136,16 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
                     session.getTopLevelProject() == null ? null : session.getTopLevelProject().getFile());
         }
         var config = MojoIoConfig.from(session);
+        if (config.enabled()) {
+            for (MavenProject project : session.getProjects()) {
+                if (!config.runs(project)) continue;
+                try {
+                    ReleaseVersion.check(project, config.releaseVersion());
+                } catch (Resolution.Refused e) {
+                    throw new MavenExecutionException(e.getMessage(), project.getFile());
+                }
+            }
+        }
         if (!config.enabled() || !config.resolve()) {
             return;
         }

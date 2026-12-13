@@ -34,10 +34,14 @@ import org.apache.maven.execution.MavenSession;
  *       where the build passed and ran no test, as Maven ran it ({@link TestRuns}, {@link IdleExit}); a
  *       user or system property ({@code MAVEN_OPTS}) alike, refused in mvnd's daemon, anywhere else that
  *       embeds Maven, and where mojo-io is no core extension.</li>
+ *   <li>{@code mojoio.release.version} (default unset): the version a release builds at. A project whose
+ *       mojos run ({@code mojoio.only}) and whose own version is another is refused by name before anything
+ *       runs ({@link ReleaseVersion}); {@code 0.0.0-dev}, what a build that is no release is given, checks
+ *       nothing.</li>
  * </ul>
  */
 public record MojoIoConfig(boolean enabled, boolean state, List<Path> graphOutputs, boolean resolve,
-                           java.util.Set<String> only, Granularity granularity) {
+                           java.util.Set<String> only, Granularity granularity, String releaseVersion) {
 
     /** How the task graph groups a project's executions into tasks. */
     public enum Granularity { PHASE, STAGE, MODULE }
@@ -67,7 +71,8 @@ public record MojoIoConfig(boolean enabled, boolean state, List<Path> graphOutpu
                 bool(user, system, "mojoio.resolve", false),
                 java.util.Set.of(get(user, system, "mojoio.only", "").split("\\s*,\\s*")).stream()
                         .filter(x -> !x.isBlank()).collect(java.util.stream.Collectors.toUnmodifiableSet()),
-                Granularity.valueOf(get(user, system, "mojoio.graph.granularity", "stage").toUpperCase(java.util.Locale.ROOT)));
+                Granularity.valueOf(get(user, system, "mojoio.graph.granularity", "stage").toUpperCase(java.util.Locale.ROOT)),
+                get(user, system, "mojoio.release.version", null));
     }
 
     private static String get(Properties user, Properties system, String name, String def) {
