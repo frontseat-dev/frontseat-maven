@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
@@ -78,5 +79,68 @@ class ReleaseFilesIT {
                 "-Dmojoio.release.artifact=released/any.jar");
         assertNotEquals(0, refused.exitCode(), refused.log());
         assertTrue(refused.log().contains("[mojo-io] REFUSED release-artifact"), refused.log());
+    }
+
+    /**
+     * A POM in an encoding other than UTF-8 is read and written in the one it says: what it says in it is
+     * kept.
+     */
+    @Test
+    void aPomInAnotherEncodingIsWrittenInTheOneItSays() throws IOException {
+        MavenBuild build = MavenBuild.checkout("ci-friendly", "release-files", "latin");
+        Path pom = build.dir().resolve("pom.xml");
+        String written = Files.readString(pom).replace("encoding=\"UTF-8\"", "encoding=\"ISO-8859-1\"")
+                .replace("<properties>", "<developers><developer><name>Zo\u00eb</name></developer></developers>\n  <properties>");
+        Files.write(pom, written.getBytes(StandardCharsets.ISO_8859_1));
+        build.run("package", "-Drevision=2.0.0", "-Dmojoio.only=com.example.samples:ci-friendly",
+                "-Dmojoio.release.version=2.0.0", "-Dmojoio.release.pom=released/ci-friendly.pom");
+        byte[] released = Files.readAllBytes(build.dir().resolve("released/ci-friendly.pom"));
+        String said = new String(released, StandardCharsets.ISO_8859_1);
+        assertTrue(said.contains("encoding=\"ISO-8859-1\""), said);
+        assertTrue(said.contains("<name>Zo\u00eb</name>"), said);
+    }
+
+    /**
+     * A CI-friendly property a profile of the POM defines is said as the build was told it there too, and
+     * one the POM uses and defines nowhere is said in its properties.
+     */
+    @Test
+    void aCiFriendlyPropertyIsSaidAsToldWhereverThePomDefinesOrUsesIt() throws IOException {
+        MavenBuild build = MavenBuild.checkout("ci-friendly", "release-files", "profile");
+        Path pom = build.dir().resolve("pom.xml");
+        Files.writeString(pom, Files.readString(pom).replace("<revision>0.1.0</revision>", "")
+                .replace("</properties>", "</properties>\n  <profiles><profile><id>versioned</id>"
+                        + "<activation><activeByDefault>true</activeByDefault></activation>"
+                        + "<properties><revision>0.1.0</revision></properties></profile></profiles>"));
+        build.run("package", "-Drevision=2.0.0", "-Dmojoio.only=com.example.samples:ci-friendly",
+                "-Dmojoio.release.version=2.0.0", "-Dmojoio.release.pom=released/ci-friendly.pom");
+        String said = Files.readString(build.dir().resolve("released/ci-friendly.pom"));
+        assertTrue(said.contains("<revision>2.0.0</revision>"), said);
+        assertFalse(said.contains("0.1.0"), said);
+
+        MavenBuild undefined = MavenBuild.checkout("ci-friendly", "release-files", "undefined");
+        Path bare = undefined.dir().resolve("pom.xml");
+        Files.writeString(bare, Files.readString(bare).replace("<revision>0.1.0</revision>", "")
+                .replace("<artifactId>ci-friendly</artifactId>", "<artifactId>ci-friendly</artifactId>\n  <description>${revision}</description>"));
+        undefined.run("package", "-Drevision=2.0.0", "-Dmojoio.only=com.example.samples:ci-friendly",
+                "-Dmojoio.release.version=2.0.0", "-Dmojoio.release.pom=released/ci-friendly.pom");
+        String told = Files.readString(undefined.dir().resolve("released/ci-friendly.pom"));
+        assertTrue(told.contains("<revision>2.0.0</revision>"), told);
+    }
+
+    /**
+     * A POM asked for alone is written alone: what a build system ships of a project of no main artifact
+     * it can say, which it refuses in a release, and every other build packages.
+     */
+    @Test
+    void aPomAskedForAloneIsWrittenAlone() throws IOException {
+        MavenBuild build = MavenBuild.checkout("ci-friendly", "release-files", "pom-alone");
+        build.run("package", "-Dmojoio.only=com.example.samples:ci-friendly",
+                "-Dmojoio.release.version=0.0.0-dev", "-Dmojoio.release.unserved=com.example.samples:ci-friendly",
+                "-Dmojoio.release.pom=released/ci-friendly.pom");
+        assertTrue(Files.isRegularFile(build.dir().resolve("released/ci-friendly.pom")));
+        try (var listed = Files.list(build.dir().resolve("released"))) {
+            assertEquals(1, listed.count());
+        }
     }
 }

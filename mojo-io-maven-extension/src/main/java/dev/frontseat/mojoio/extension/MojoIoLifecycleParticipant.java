@@ -226,7 +226,7 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
         MavenProject project = running.get(0);
         try {
             ReleaseFiles.artifact(project, config.releaseArtifact());
-            ReleaseFiles.pom(project, config.releasePom(), session.getUserProperties());
+            ReleaseFiles.pom(project, config.releasePom(), session.getUserProperties(), config.releaseVersion());
         } catch (Resolution.Refused e) {
             throw new MavenExecutionException(e.getMessage(), project.getFile());
         } catch (java.io.IOException e) {
