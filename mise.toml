@@ -52,17 +52,9 @@ mvn verify -pl mojo-io-it -am "-Dmojoio.it.maven.home=${home}"
 mvnd="${home}/bin/mvnd"; [ -x "$mvnd" ] && "$mvnd" --stop >/dev/null 2>&1 || true
 '''
 
-[tasks."registry:check"]
-description = "Check every parameter the built-in plugin-io declarations reference against real plugin.xml files"
-run = "java registry/Check.java"
-
 [tasks.perf]
 description = "Benchmark raw Maven vs mojo-io (and mvnd) on a generated 20-module project"
 run = "java perf/Bench.java"
-
-[tasks."e2e:reapi"]
-description = "REAPI adapter end to end against a running Buildbarn (adapters/reapi/e2e/buildbarn/start.sh; needs `mise run install`)"
-run = ["mvn -q -f adapters/reapi/pom.xml package", "java adapters/reapi/e2e/Run.java"]
 
 [tasks."e2e:nx"]
 description = "Nx adapter end to end: correctness against raw Maven and speed (needs `mise run install`)"

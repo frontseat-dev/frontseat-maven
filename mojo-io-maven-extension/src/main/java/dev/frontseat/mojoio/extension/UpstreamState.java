@@ -52,7 +52,7 @@ final class UpstreamState {
         Set<String> withRuntime = new HashSet<>();
         Set<String> plugins = new java.util.LinkedHashSet<>();
         for (MojoExecution m : plan) {
-            plugins.addAll(TaskGraphCollector.pluginReactorDependencies(m, session));
+            plugins.addAll(Upstream.pluginReactorDependencies(m, session));
         }
         record Step(MavenProject project, Set<String> phases, Set<String> resolved) {}
         Deque<Step> queue = new ArrayDeque<>();
@@ -75,19 +75,19 @@ final class UpstreamState {
                 Map<String, Object> dependency = new HashMap<>();
                 dependency.put("type", d.getType() == null ? "jar" : d.getType());
                 dependency.put("classifier", d.getClassifier() == null || d.getClassifier().isBlank() ? null : d.getClassifier());
-                dependency.put("replacedAt", TaskGraphCollector.replacedAt(reactor.get(id), model));
+                dependency.put("replacedAt", Upstream.replacedAt(reactor.get(id), model));
                 String need = null;
                 boolean runs = false; // on a runtime or test classpath: its runtime dependencies come along
                 for (String phase : step.phases()) {
                     for (LifecycleModel.Link link : model.links(phase)) {
                         if (link.type().equals("dependencies") && LifecycleModel.scopes(link.scope()).contains(scope)) {
-                            need = model.later(need, TaskGraphCollector.upstreamPhase(dependency, link.phase()));
+                            need = model.later(need, Upstream.upstreamPhase(dependency, link.phase()));
                             runs |= LifecycleModel.scopes(link.scope()).contains("runtime");
                         }
                     }
                 }
                 if (step.resolved().contains(scope)) {
-                    need = model.later(need, TaskGraphCollector.upstreamPhase(dependency, "ready"));
+                    need = model.later(need, Upstream.upstreamPhase(dependency, "ready"));
                     runs |= step.resolved().contains("runtime");
                 }
                 if (need == null) {

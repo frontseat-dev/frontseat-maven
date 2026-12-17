@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>com.example.inreactor</groupId>
+    <artifactId>reactor-plugin</artifactId>
+    <version>1.0.0</version>
+  </parent>
+  <artifactId>consumer</artifactId>
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>com.example.inreactor</groupId>
+        <artifactId>greeting-maven-plugin</artifactId>
+        <version>${project.version}</version>
+        <executions>
+          <execution>
+            <id>greet</id>
+            <phase>generate-resources</phase>
+            <goals>
+              <goal>greet</goal>
+            </goals>
+            <configuration>
+              <name>consumer</name>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
+  </build>
+</project>

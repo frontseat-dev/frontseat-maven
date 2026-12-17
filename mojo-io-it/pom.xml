@@ -14,8 +14,8 @@
   <name>mojo-io :: Integration Tests</name>
   <description>
     Forks real Maven builds of the sample projects under src/it/projects with the extension loaded,
-    and asserts on the exported task graph, recorded and replayed project state, and builds run task by
-    task by a reference build system.
+    and asserts on the model the describe builder writes, recorded and replayed project state, and builds
+    run stage by stage by a reference build system.
   </description>
 
   <properties>
@@ -34,7 +34,7 @@
       <scope>test</scope>
     </dependency>
     <dependency>
-      <!-- Only to read the exported task graph in assertions. -->
+      <!-- Only to read the described model in assertions. -->
       <groupId>com.fasterxml.jackson.core</groupId>
       <artifactId>jackson-databind</artifactId>
       <version>2.18.2</version>

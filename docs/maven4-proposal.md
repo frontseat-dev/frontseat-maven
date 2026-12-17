@@ -1,8 +1,9 @@
 # Proposal: making Maven 4 friendly to monorepo tooling
 
 **Status:** draft for discussion with the Apache Maven project.
-**Prototype:** this repository: a core extension that exports a build as a task graph and records and
-replays what each mojo changes in the project, for build systems that cache and sandbox Maven tasks.
+**Prototype:** this repository: a core extension that describes a reactor from its model alone and
+records and replays what each mojo changes in the project, for build systems that cache and sandbox
+Maven tasks.
 The same extension jar runs unchanged on Maven 3.9.11 and 4.0.0-rc-7, and both lines are covered by
 integration tests (`mise run ci`).
 
@@ -53,14 +54,6 @@ public class CompilerMojo implements org.apache.maven.api.plugin.Mojo {
 `org.apache.maven.api.plugin.descriptor.Parameter` would gain the matching fields. A mojo-level flag
 `cacheable = false` with a reason covers mojos with uncapturable effects.
 
-**Bridge, available today:** [`plugin-io.xml`](plugin-io.md), with the same semantics as a separate
-file. Plugins can ship it as `META-INF/maven/plugin-io.xml` without waiting for a Maven release, and
-projects can override it in `.mvn/plugin-io/`. Its core kinds map one-to-one onto the annotations
-(`files` → `@InputFiles`, `classpath` → `@Classpath`, `directory` → `@OutputDirectory`,
-`ignoredParameters` → `@Internal`). The derived kinds (`testClasspath`, `resources`,
-`projectProperty`, `javaagentDestFiles`) exist only because today's plugins compute those values
-internally. Exposing them as parameters retires the derived kinds.
-
 ### P2: record project mutations through `ProjectManager`
 
 This removes the biggest risk in mojo caching. In Maven 4 the API `Project` is immutable, and
@@ -89,15 +82,16 @@ execution and build scans could then share one supported hook instead of interna
 - **Graph export:** a dry-run mode that prints the per-project mojo execution plan with each
   execution's declared inputs, outputs and inter-module edges as JSON. External orchestrators (an Nx
   project-graph plugin, Frontseat) can then schedule and cache Maven tasks without running Maven
-  to discover them. The prototype implements this ([task graph](task-graph.md)).
+  to discover them. The prototype describes only what the model says ([model](model.md)): it reads
+  no plugin, so it has no per-mojo inputs or outputs to say.
 
 ### P5: portable paths
 
 Cache keys must not depend on where a checkout lives. Maven 4 already exposes the root directory
 (`session.rootDirectory`). Standardizing how evaluated paths are relativized (module, root, local
 repository) lets independent tools compute the same keys. This prototype uses
-`@@BASEDIR@@`, `@@ROOT@@` and `@@M2REPO@@` tokens in fingerprints and state files, and
-`{projectRoot}`, `{workspaceRoot}` and `{localRepository}` in the task graph.
+`@@BASEDIR@@`, `@@ROOT@@` and `@@M2REPO@@` tokens in state files, and paths relative to the
+reactor's directory in its model.
 
 ## Evidence from the prototype
 
@@ -106,15 +100,11 @@ repository) lets independent tools compute the same keys. This prototype uses
   checkout at another path entirely from its cache. Copying only the `target/` directories into
   another checkout is enough to continue with `mvn surefire:test`: the replayed state attaches
   JaCoCo's agent, relocated to the new checkout.
-- The common goals are described entirely by `plugin-io.xml` (`builtin-plugin-io.xml`). The
-  integration tests found subtle errors that P1–P3 would remove by construction, such as the evaluator
-  ignoring the `default-value` fallback. See [design notes](design.md).
 
 ## Feedback on Maven 4's phase links (4.0.0-rc-7)
 
 The link model (`compile` waits for the dependencies' `ready`, `package` for their `package`, …) is
-exactly what monorepo tools need. mojo-io exports it as task dependencies, and it measurably reduces
-invalidation (see `docs/task-graph.md#phase-links`). Two gaps showed up while testing:
+exactly what monorepo tools need. Two gaps showed up while testing:
 
 - `integration-test` (and with it `pre-/post-integration-test`) has no link to `package`. The concurrent
   builder runs integration tests and `failsafe:verify` before packaging, and builds no jar at all for
@@ -123,16 +113,14 @@ invalidation (see `docs/task-graph.md#phase-links`). Two gaps showed up while te
 
 ## Suggested path
 
-1. Publish the `plugin-io.xml` format, and ship declarations in a few plugins (compiler, resources,
-   surefire), probably as PRs to those plugins.
-2. Teach `maven-plugin-plugin` to generate the same data from annotations (P1).
-3. Add the descriptor fields and the `ProjectManager` delta recording to Maven 4 (P1, P2).
-4. Design the SPI (P3) with the maintainers of `maven-build-cache-extension`, so both can share it.
-5. Add graph export (P4) once the metadata exists.
+1. Teach `maven-plugin-plugin` to generate the same data from annotations (P1).
+2. Add the descriptor fields and the `ProjectManager` delta recording to Maven 4 (P1, P2).
+3. Design the SPI (P3) with the maintainers of `maven-build-cache-extension`, so both can share it.
+4. Add graph export (P4) once the metadata exists.
 
 ## Open questions
 
 - Should declarations live in `plugin.xml` (one file) or remain a separate resource (independent
   versioning)?
-- How should toolchains enter the key? Today the fingerprint uses the JDK that runs Maven.
+- How should toolchains enter the key?
 - Where is the line between I/O declared by the plugin and per-project overrides that bypass it?

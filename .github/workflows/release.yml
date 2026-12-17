@@ -69,7 +69,6 @@ jobs:
           if [ -n "$version" ]; then
             # Keep project.build.outputTimestamp as committed: the archive is fetched by its sha256.
             mvn -B -q versions:set -DnewVersion="$version" -DgenerateBackupPoms=false -DprocessAllModules=true -DupdateBuildOutputTimestampPolicy=never
-            mvn -B -q -f adapters/reapi/pom.xml versions:set -DnewVersion="$version" -DgenerateBackupPoms=false
           fi
           echo "version=$(mvn -q -N help:evaluate -Dexpression=project.version -DforceStdout)" >> "$GITHUB_OUTPUT"
       - name: Unit tests
@@ -87,15 +86,13 @@ jobs:
             code=$(curl -s -L -o /dev/null -w '%{http_code}' -u "${GITHUB_ACTOR}:${GITHUB_TOKEN}" "${repo}/$1/${VERSION}/$1-${VERSION}.pom")
             [ "$code" = 200 ]
           }
-          # The REAPI adapter resolves mojo-io-spec from the local repository.
+          # Every module, the archive of mojo-io-dist among them, which the release below uploads.
           mvn -B install -DskipTests -DskipITs
           modules=""
           for m in mojo-io-parent:. mojo-io-spec:mojo-io-spec mojo-io-maven-extension:mojo-io-maven-extension; do
             if published "${m%%:*}"; then echo "${m%%:*} ${VERSION} is already published"; else modules="${modules:+$modules,}${m#*:}"; fi
           done
           if [ -n "$modules" ]; then mvn -B deploy -DskipTests -DskipITs -pl "$modules"; fi
-          if published mojo-io-reapi; then echo "mojo-io-reapi ${VERSION} is already published"
-          else mvn -B -f adapters/reapi/pom.xml deploy -DskipTests; fi
       - name: Tag v${{ steps.version.outputs.version }}
         if: ${{ !endsWith(steps.version.outputs.version, '-SNAPSHOT') }}
         env:

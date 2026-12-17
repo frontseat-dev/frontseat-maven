@@ -46,13 +46,14 @@ jar), the state file isn't replayed, and the build log says which file is missin
 ## Replay rules
 
 - **When:** before a project's executions run, at most once per execution and build.
-- **Own state:** the state of every recorded execution of the project that isn't in this build's
-  plan for it and hasn't run in this build, through the last phase of the plan (all of it if a phase
-  of the plan is unknown). Compiling doesn't replay what packaging recorded. Executions in the plan
-  run and record their own state.
+- **Own state:** the state of every recorded execution of the project that doesn't run in this build
+  and hasn't run in it, through the last phase of the executions Maven runs it with (all of it if a
+  phase of them is unknown). Compiling doesn't replay what packaging recorded. An execution bound
+  before `mojoio.from` is replayed instead of run; one `mojoio.omit` names is neither run nor
+  replayed. Executions that run record their own state.
 - **Upstream state with `mojoio.only`:** the projects that aren't selected run nothing. Their state is
   replayed when a selected project starts, and only **through the phase that project's mojos need them
-  at**, by the same rules as the task graph's `dependsOn`:
+  at**, by the same rules as the model's `upstream` (docs/model.md):
   - compiling or testing needs a dependency through `ready` (its compiled classes);
   - packaging needs runtime dependencies through `package`;
   - a dependency on an attached artifact or an archive (a classifier, `test-jar`, `war`, …) needs

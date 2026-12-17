@@ -17,24 +17,6 @@ class TychoIT {
 
     private static final String PROJECT = "tycho-mirror";
 
-    @Test
-    void theGraphKeepsAnOsgiTestWhenTychoOverridesSkip() throws Exception {
-        assumeFalse(MavenBuild.daemon());
-        MavenBuild build = MavenBuild.checkout(PROJECT, "tycho-skip", "reactor");
-        Path pom = build.dir().resolve("hello.tests/pom.xml");
-        String configured = Files.readString(pom).replace("</project>", """
-                <build><plugins><plugin>
-                  <groupId>org.eclipse.tycho</groupId><artifactId>tycho-surefire-plugin</artifactId>
-                  <configuration><skip>true</skip><skipTests>false</skipTests></configuration>
-                </plugin></plugins></build></project>""");
-        Files.writeString(pom, configured);
-        var test = TaskGraph.execution(TaskGraph.project(TaskGraph.export(build, "verify"), "hello.tests"), "test");
-        assertTrue(!test.required("skip").asBoolean(), test.toString());
-        Files.writeString(pom, configured.replace("<skipTests>false", "<skipTests>true"));
-        test = TaskGraph.execution(TaskGraph.project(TaskGraph.export(build, "verify"), "hello.tests"), "test");
-        assertTrue(test.required("skip").asBoolean(), test.toString());
-    }
-
     /**
      * A reactor of a target definition, a bundle, a test plug-in tycho-surefire runs in OSGi, a feature and
      * an update site, fetched once online, is built offline from what the fetch left: its test runs in the
@@ -45,7 +27,7 @@ class TychoIT {
         assumeFalse(MavenBuild.daemon(), "mvnd refuses a fetch of Tycho's: see aTychoReactorIsRefusedInMvndsDaemon");
         MavenBuild online = MavenBuild.checkout(PROJECT, "tycho", "online");
         Path repository = online.emptyRepository();
-        online.run("verify", "-Dmojoio.resolve=true", "-Dmojoio.graph.output=graph.json",
+        online.run("validate", "-b", "mojoio-describe", "-Dmojoio.resolve=build", "-Dmojoio.describe=model.json",
                 "-Dmaven.repo.local=" + repository);
 
         MavenBuild offline = MavenBuild.checkout(PROJECT, "tycho", "offline");
@@ -100,8 +82,8 @@ class TychoIT {
     }
 
     private static void refused(MavenBuild build, String reason) {
-        MavenBuild.Result result = build.runAllowingFailure("verify", "-Dmojoio.resolve=true",
-                "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + build.emptyRepository());
+        MavenBuild.Result result = build.runAllowingFailure("validate", "-b", "mojoio-describe", "-Dmojoio.resolve=build",
+                "-Dmojoio.describe=model.json", "-Dmaven.repo.local=" + build.emptyRepository());
         assertNotEquals(0, result.exitCode(), result.log());
         assertTrue(result.log().contains("[mojo-io] REFUSED " + reason + ":"), result.log());
     }

@@ -74,8 +74,8 @@ public class Bench {
                             List.of("-pl", last, "-am", "validate"), nothing});
                 } else {
                     cases.add(new Object[] {"clean verify (state recorded)", concat(List.of("clean", "verify"), x), nothing});
-                    cases.add(new Object[] {"graph export (dry run)",
-                            concat(List.of("verify", "-Dmojoio.graph.output=graph.json"), x), nothing});
+                    cases.add(new Object[] {"describe (model, no build)",
+                            concat(List.of("-b", "mojoio-describe", "-Dmojoio.describe=model.json", "validate"), x), nothing});
                     cases.add(new Object[] {"invocation floor: -pl " + last + " -am validate",
                             concat(List.of("-pl", last, "-am", "validate"), x), nothing});
                     cases.add(new Object[] {"one task: surefire in " + last, concat(task, x), nothing});

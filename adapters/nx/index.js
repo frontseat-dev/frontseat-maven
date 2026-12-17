@@ -1,27 +1,34 @@
 // @ts-check
 /**
- * Nx plugin for Maven, built on mojo-io's tool-agnostic task graph (docs/task-graph.md).
+ * Nx plugin for Maven, built on mojo-io's model of a reactor (docs/model.md, `mojo-io-model` v1).
  *
- * - Projects and targets come from `mvn -Dmojoio.graph.output=…` (a dry run): one Nx target per graph
- *   task (by default a stage: compile, test, package, verify), with the graph's dependsOn (Maven 4
- *   phase links).
- * - A target runs its executions in one Maven invocation, through mvnd when available:
- *   `-pl <id> -am -Dmojoio.only=<id> <invocations>`. The mojo-io extension replays the recorded state of
- *   everything that does not run, so restored outputs are enough to continue the build.
- * - Inputs: the task's source files and poms, the fingerprint of its evaluated configuration (in the
- *   command, which Nx hashes), and the outputs of the tasks it depends on (the classpath).
- * - Outputs: the declared outputs and the state files; "observed" outputs (tests, agents) as the build
- *   directory minus the outputs of the project's other tasks.
+ * - Projects come from `mvn -b mojoio-describe -Dmojoio.describe=<file> validate`, which reads no plugin
+ *   of the reactor and builds nothing: nodes from each project's id, path and packaging, edges from its `upstream`.
+ * - Each project has four targets, the stages of the default lifecycle: compile (validate to
+ *   process-classes), test (generate-test-sources to test), package (prepare-package to package) and
+ *   verify (pre-integration-test to verify). A stage none of the project's executions is bound in is a
+ *   no-op; an execution the model gives no phase makes every stage run.
+ * - A target is one Maven invocation, through mvnd when available:
+ *   `-pl <id>,<upstream> -am -Dmojoio.only=<id> -Dmojoio.from=<first phase> [-Dmojoio.omit=…] <last phase>`.
+ *   The mojo-io extension replays the recorded state of everything that does not run, so restored outputs
+ *   are enough to continue the build.
+ * - compile waits on each upstream project at the stage its `needs` falls in (all of it where it needs
+ *   all); each later stage waits on the project's stage before it, and package on the package of each
+ *   dependency of compile or runtime scope, which Maven packages with the project.
+ * - Inputs: the model's `inputs` of the project, `resolved[].sha256` where the model has it, and the
+ *   outputs of the tasks a target depends on, transitively.
+ * - Outputs: the build directory, less what a later stage of the project writes by Maven's conventions
+ *   (so that a downstream compile is not keyed on an upstream's tests), and less Maven's bookkeeping.
  *
  * Requires the mojo-io extension in the workspace (.mvn/extensions.xml).
  *
  * Options (nx.json plugins[].options):
- *   maven:        Maven executable (default: $MOJOIO_MAVEN, else mvnd if on PATH, else mvn)
- *   goal:         lifecycle goal the graph is computed for (default: "verify")
- *   granularity:  target size: "phase", "stage" (default: compile, test, package, verify) or "module".
- *                 Every target is one Maven invocation (about 0.1s overhead through mvnd), so fewer,
- *                 bigger targets make cold builds faster; smaller ones cache more finely.
- *   args:         extra Maven arguments for every target (default: [])
+ *   maven:    Maven executable (default: $MOJOIO_MAVEN, else mvnd if on PATH, else mvn)
+ *   omit:     groupId:artifactId:goal to leave out of every target (default: [])
+ *   resolve:  describe with -Dmojoio.resolve=dependencies, so that each project's external dependencies
+ *             key its targets by their sha256 (default: false; needs a local repository of its own,
+ *             -Dmaven.repo.local, in args)
+ *   args:     extra Maven arguments for every call (default: [])
  */
 const { createHash } = require('crypto');
 const { execFileSync } = require('child_process');
@@ -29,14 +36,64 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 
-const CACHE_VERSION = 5;
+const CACHE_VERSION = 6;
 
-/** Maven 3 default lifecycle (task names are canonical Maven 3 phases on Maven 3 and 4 alike). */
+/** Maven 3 default lifecycle; Maven 4's own phase names are said through these. */
 const DEFAULT_LIFECYCLE = ['validate', 'initialize', 'generate-sources', 'process-sources', 'generate-resources',
   'process-resources', 'compile', 'process-classes', 'generate-test-sources', 'process-test-sources',
   'generate-test-resources', 'process-test-resources', 'test-compile', 'process-test-classes', 'test',
   'prepare-package', 'package', 'pre-integration-test', 'integration-test', 'post-integration-test', 'verify',
   'install', 'deploy'];
+
+/**
+ * Maven 4's phases that are no Maven 3 phase, each where it runs among Maven 3's, as mojo-io reads them:
+ * Maven 4's compile (process-classes, its after:compile) leaves `ready` out, and its package leaves `build`
+ * out, so each is where the first phase after it is.
+ */
+const MAVEN4 = {
+  sources: 'process-sources', resources: 'process-resources', 'test-sources': 'process-test-sources',
+  'test-resources': 'process-test-resources', ready: 'generate-test-sources', 'unit-test': 'test',
+  build: 'pre-integration-test',
+};
+
+/** The stages, each from its first phase to its last. */
+const STAGES = [
+  { name: 'compile', from: 'validate', to: 'process-classes' },
+  { name: 'test', from: 'generate-test-sources', to: 'test' },
+  { name: 'package', from: 'prepare-package', to: 'package' },
+  { name: 'verify', from: 'pre-integration-test', to: 'verify' },
+];
+
+/**
+ * What a later stage writes in the build directory, by Maven's own plugins' defaults: left out of an
+ * earlier stage's outputs, so that a task that reads an earlier stage's outputs is not keyed on it.
+ */
+const LATER = {
+  compile: ['test-classes', 'generated-test-sources', 'test-annotations', 'surefire-reports', 'failsafe-reports',
+    'jacoco.exec', 'site', '*.jar', '*.war', '*.ear', '*.zip', '*.tar.gz', 'maven-archiver'],
+  test: ['failsafe-reports', 'site', '*.jar', '*.war', '*.ear', '*.zip', '*.tar.gz', 'maven-archiver'],
+  package: ['failsafe-reports', 'site'],
+  verify: [],
+};
+
+/** Bookkeeping of Maven's plugins (absolute paths, times): never an output. */
+const BOOKKEEPING = ['maven-status'];
+
+function index(phase) {
+  if (phase == null) return -1;
+  // Maven 4's hooks are where their phase is, and its priority (package[100]) orders within a phase.
+  const bare = phase.trim().replace(/^(before|after|at):/, '').replace(/\[[^\]]*\]$/, '');
+  const own = DEFAULT_LIFECYCLE.indexOf(bare);
+  return own >= 0 ? own : MAVEN4[bare] ? DEFAULT_LIFECYCLE.indexOf(MAVEN4[bare]) : -1;
+}
+
+/** The stage a phase is done by; `null` (all it binds) is verify. */
+function stageOf(phase) {
+  if (phase == null) return 'verify';
+  const at = index(phase);
+  const stage = STAGES.find((s) => at >= 0 && at <= index(s.to));
+  return stage ? stage.name : 'verify';
+}
 
 function mavenExecutable(options) {
   if (options && options.maven) return options.maven;
@@ -55,30 +112,16 @@ function baseArgs(maven) {
   return /mvnd(\.cmd|\.exe|\.sh)?$/.test(maven) ? ['-Dmvnd.duplicateDaemonGracePeriod=3h'] : [];
 }
 
-function granularity(options) {
-  const g = (options && options.granularity) || 'stage';
-  if (!['phase', 'stage', 'module'].includes(g)) throw new Error(`@mojo-io/nx: unknown granularity "${g}"`);
-  return g;
-}
-
-/** Files whose content determines the graph: every pom, the plugin-io overrides, the extension config. */
-function graphInputs(workspaceRoot, pomFiles) {
+/** Files whose content determines the model: every pom and Maven's own configuration. */
+function modelInputs(workspaceRoot, pomFiles) {
   const files = [...pomFiles];
-  const walk = (dir) => {
-    const abs = path.join(workspaceRoot, dir);
-    if (!fs.existsSync(abs)) return;
-    for (const e of fs.readdirSync(abs, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-      e.isDirectory() ? walk(path.join(dir, e.name)) : files.push(path.join(dir, e.name));
-    }
-  };
-  walk('.mvn/plugin-io');
   for (const f of ['.mvn/extensions.xml', '.mvn/maven.config', '.mvn/jvm.config']) {
     if (fs.existsSync(path.join(workspaceRoot, f))) files.push(f);
   }
   return files;
 }
 
-/** The user's Maven settings (profiles, properties, mirrors) also shape the evaluated configuration. */
+/** The user's Maven settings (profiles, properties, mirrors) also shape the effective model. */
 function userSettings() {
   const f = path.join(os.homedir(), '.m2', 'settings.xml');
   return fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '';
@@ -98,200 +141,157 @@ function javaVersion() {
   }
 }
 
-/** Runs the dry-run graph export, cached on the inputs that determine it. */
-function readGraph(workspaceRoot, pomFiles, options) {
+/** Describes the reactor, cached on the inputs that determine the model. */
+function readModel(workspaceRoot, pomFiles, options) {
   const maven = mavenExecutable(options);
-  const goal = (options && options.goal) || 'verify';
-  const inputs = graphInputs(workspaceRoot, pomFiles);
-  const key = hash(CACHE_VERSION, maven, goal, granularity(options), JSON.stringify((options && options.args) || []), javaVersion(),
-    process.env.JAVA_HOME || '', userSettings(), ...inputs.map((f) => f + '=' + fs.readFileSync(path.join(workspaceRoot, f), 'utf8')));
+  const args = (options && options.args) || [];
+  const resolve = Boolean(options && options.resolve);
+  const inputs = modelInputs(workspaceRoot, pomFiles);
+  const key = hash(CACHE_VERSION, maven, resolve, JSON.stringify(args), javaVersion(), process.env.JAVA_HOME || '',
+    userSettings(), ...inputs.map((f) => f + '=' + fs.readFileSync(path.join(workspaceRoot, f), 'utf8')));
   const cacheDir = path.join(workspaceRoot, '.nx', 'workspace-data', 'mojo-io');
-  const cached = path.join(cacheDir, `graph-${key}.json`);
+  const cached = path.join(cacheDir, `model-${key}.json`);
   if (fs.existsSync(cached)) {
-    // createDependencies reads the most recently used graph.
+    // createDependencies reads the most recently used model.
     const now = new Date();
     fs.utimesSync(cached, now, now);
     return JSON.parse(fs.readFileSync(cached, 'utf8'));
   }
 
   fs.mkdirSync(cacheDir, { recursive: true });
-  const out = path.join(os.tmpdir(), `mojo-io-graph-${process.pid}-${Date.now()}.json`);
-  execFileSync(maven, [...baseArgs(maven), '-B', '-q', goal, `-Dmojoio.graph.output=${out}`,
-    `-Dmojoio.graph.granularity=${granularity(options)}`, ...(((options && options.args) || []))],
-    { cwd: workspaceRoot, stdio: ['ignore', 'pipe', 'inherit'] });
-  const graph = JSON.parse(fs.readFileSync(out, 'utf8'));
+  const out = path.join(os.tmpdir(), `mojo-io-model-${process.pid}-${Date.now()}.json`);
+  execFileSync(maven, [...baseArgs(maven), '-B', '-q', '-b', 'mojoio-describe', `-Dmojoio.describe=${out}`,
+    ...(resolve ? ['-Dmojoio.resolve=dependencies'] : []), ...args, 'validate'],
+  { cwd: workspaceRoot, stdio: ['ignore', 'pipe', 'inherit'] });
+  const model = JSON.parse(fs.readFileSync(out, 'utf8'));
   fs.rmSync(out, { force: true });
-  if (graph.format !== 'mojo-io-task-graph' || graph.version !== 1) {
-    throw new Error(`@mojo-io/nx: unsupported graph ${graph.format} ${graph.version}`);
+  if (model.format !== 'mojo-io-model' || model.version !== 1) {
+    throw new Error(`@mojo-io/nx: unsupported model ${model.format} ${model.version}`);
   }
-  fs.writeFileSync(cached, JSON.stringify(graph));
-  return graph;
+  fs.writeFileSync(cached, JSON.stringify(model));
+  return model;
 }
 
 /** Nx project name for a Maven project: artifactId, or groupId.artifactId when artifactIds clash. */
-function projectNames(graph) {
+function projectNames(model) {
   const counts = {};
-  for (const p of graph.projects) {
+  for (const p of model.projects) {
     const a = p.id.split(':')[1];
     counts[a] = (counts[a] || 0) + 1;
   }
   const names = {};
-  for (const p of graph.projects) {
+  for (const p of model.projects) {
     const [g, a] = p.id.split(':');
     names[p.id] = counts[a] > 1 ? `${g}.${a}` : a;
   }
   return names;
 }
 
-/** mojo-io path placeholders -> Nx tokens. */
+/** A path or glob of the model, relative to the workspace, as Nx says one. */
 function nxPath(p) {
-  return p.replace('{projectRoot}', '{projectRoot}').replace('{workspaceRoot}', '{workspaceRoot}');
+  return p === '' ? '{workspaceRoot}' : `{workspaceRoot}/${p}`;
 }
 
-function globs(output) {
-  const base = nxPath(output.path);
-  const includes = output.includes && output.includes.length ? output.includes : null;
-  if (!includes) return [base];
-  return includes.map((i) => `${base}/${i}`);
+/** Whether an execution is bound in a stage. */
+function boundIn(e, stage) {
+  const at = index(e.phase);
+  return at >= index(stage.from) && at <= index(stage.to);
 }
 
-function targetsFor(project, graph, names, options) {
+/** The stages a project's executions run in: all of them where one has no phase. */
+function stagesRun(project) {
+  if (project.executions.some((e) => e.phase == null)) return new Set(STAGES.map((s) => s.name));
+  return new Set(STAGES.filter((s) => project.executions.some((e) => boundIn(e, s))).map((s) => s.name));
+}
+
+/** Where mojo-io records what an execution changed in the project (docs/state-format.md). */
+function stateFile(project, e) {
+  return `${project.buildDirectory}/mojo-io/state/${e.plugin.split(':')[1]}-${e.goal}-${e.id}.state`;
+}
+
+function targetsFor(project, names, options) {
   const maven = mavenExecutable(options);
-  const executions = Object.fromEntries(project.executions.map((e) => [e.id, e]));
-  const extDeps = hash(...(project.externalDependencies || []));
-  const tasks = project.tasks || [];
+  const omit = (options && options.omit) || [];
+  const run = stagesRun(project);
+  const build = project.buildDirectory;
 
-  // Declared (non-observed) outputs of every task in the project: an observed output excludes them.
-  const declared = (task) => task.executions.flatMap((id) => executions[id].outputs.filter((o) => !o.observed)
-    .flatMap(globs).concat([nxPath(executions[id].stateFile)]));
-  const allDeclared = Object.fromEntries(tasks.map((t) => [t.name, declared(t)]));
+  // Inputs: what the model says the project's tasks read.
+  const inputs = (project.inputs || []).map((i) => (i.startsWith('!') ? `!${nxPath(i.slice(1))}` : nxPath(i)));
+  for (const pom of project.poms) inputs.push(nxPath(pom));
+  // transitive: Maven classpaths are transitive, so a change two modules up must change this hash too.
+  inputs.push({ dependentTasksOutputFiles: '**/*', transitive: true });
+  const resolved = hash(...(project.resolved || []).map((r) => `${r.coordinate} ${r.for} ${r.sha256}`));
 
+  const projectList = [project.id, ...project.upstream.map((u) => u.id)].join(',');
   const targets = {};
-  for (const task of tasks) {
-    const members = task.executions.map((id) => executions[id]);
-    const cacheable = members.every((e) => e.cacheable);
-    const fingerprint = hash(...members.map((e) => e.fingerprint || e.id), extDeps);
-
-    const inputs = [];
-    for (const pom of project.poms) inputs.push(nxPath(pom));
-    const fileInputs = members.flatMap((e) => e.inputs.filter((i) => i.kind === 'files'));
-    // Generated paths (under the build directory) are outputs of other tasks: hashed below.
-    const inBuildDirectory = (glob) => glob.includes('/target/') || glob.endsWith('/target');
-    for (const input of fileInputs) {
-      for (const p of input.paths) {
-        const glob = nxPath(p);
-        if (inBuildDirectory(glob)) continue;
-        if (input.includes && input.includes.length) {
-          // Only what the mojo selects (its excludes are not applied: hashing a little more is safe).
-          inputs.push(glob, ...input.includes.map((i) => `${glob}/${i}`));
-          continue;
-        }
-        inputs.push(glob, `${glob}/**/*`);
-        // Nx applies a "!" to the whole target, so an exclusion may only be passed on where no other
-        // input of the task could want those files. That is the case for the subtrees "the project's
-        // own files" leaves out (the build directory, nested modules), unless another input lies in
-        // one or is a whole directory around it.
-        if (input.name !== 'projectFiles') continue;
-        for (const x of input.excludes || []) {
-          if (!x.endsWith('/**')) continue;
-          const subtree = `${glob}/${x.slice(0, -3)}`;
-          const wanted = fileInputs.some((other) => other !== input && other.paths.map(nxPath).some((o) =>
-            !inBuildDirectory(o) && (o === subtree || o.startsWith(`${subtree}/`)
-              || (!(other.includes && other.includes.length) && (subtree === o || subtree.startsWith(`${o}/`))))));
-          if (!wanted) inputs.push(`!${subtree}/**`, `!${subtree}/**/*`);
+  STAGES.forEach((stage, i) => {
+    const dependsOn = [];
+    if (i > 0) {
+      dependsOn.push(STAGES[i - 1].name);
+      // What packages the project packages its dependencies of compile and runtime scope with it (a war,
+      // a Spring Boot jar, an assembly): it waits on their package.
+      if (stage.name === 'package') {
+        for (const u of project.upstream) {
+          const runtime = u.as === 'dependency' && (u.scope == null || u.scope === 'compile' || u.scope === 'runtime');
+          if (runtime && names[u.id]) dependsOn.push({ projects: [names[u.id]], target: 'package' });
         }
       }
-    }
-    // What build extensions read while Maven loads this project and the other reactor projects the
-    // command selects (Tycho: manifests, feature.xml, the target definition).
-    for (const f of project.loadFiles || []) inputs.push(nxPath(f));
-    for (const ref of project.reactorReferences || []) {
-      const other = graph.projects.find((p) => p.id === ref);
-      if (!other) continue;
-      const otherRoot = other.path === '' ? '{workspaceRoot}' : `{workspaceRoot}/${other.path}`;
-      for (const f of other.loadFiles || []) inputs.push(f.replace('{projectRoot}', otherRoot));
-    }
-    // transitive: Maven classpaths are transitive, so a change two modules up must change this hash too.
-    inputs.push({ dependentTasksOutputFiles: '**/*', transitive: true });
-
-    const outputs = [];
-    for (const e of members) {
-      for (const o of e.outputs) {
-        if (!o.observed) {
-          outputs.push(...globs(o));
-          continue;
-        }
-        // Known only after the run: everything written in the build directory, minus what other tasks
-        // of the project declare.
-        outputs.push(`${nxPath(o.path)}/**/*`);
-        for (const [name, globsOfOther] of Object.entries(allDeclared)) {
-          if (name !== task.name) outputs.push(...globsOfOther.map((g) => `!${g}`));
-        }
-        // Bookkeeping of any execution in the project (maven-status, maven-archiver, consumer poms) and
-        // mojo-io's own directory are not outputs; their churn would destabilise hashes downstream.
-        for (const other of project.executions) {
-          for (const w of other.ignoredWrites || []) outputs.push(`!${nxPath(o.path)}/${w}`);
-        }
-        outputs.push(`!${nxPath(o.path)}/mojo-io/**`);
+    } else {
+      for (const u of project.upstream) {
+        if (names[u.id]) dependsOn.push({ projects: [names[u.id]], target: stageOf(u.needs) });
       }
     }
-    // State files last: they live under the build directory's mojo-io/ that observed outputs exclude.
-    for (const e of members) outputs.push(nxPath(e.stateFile));
+    if (!run.has(stage.name)) {
+      targets[stage.name] = {
+        executor: 'nx:noop', dependsOn, cache: true,
+        metadata: { technologies: ['maven'], description: `${stage.name}: no execution bound` },
+      };
+      return;
+    }
+    const own = project.executions.filter((e) => e.phase == null || boundIn(e, stage));
+    const outputs = [nxPath(`${build}/**`)];
+    for (const later of [...LATER[stage.name], ...BOOKKEEPING]) {
+      outputs.push(`!${nxPath(`${build}/${later}`)}`, `!${nxPath(`${build}/${later}/**`)}`);
+    }
+    // mojo-io's own directory holds the state of every stage's executions: those bound in another stage
+    // are left out. (Nx applies an exclusion to every output, whatever its place in the list.) An
+    // execution of no phase is in every stage's outputs.
+    outputs.push(`!${nxPath(`${build}/mojo-io/not-built`)}`);
+    for (const e of project.executions) {
+      if (e.phase != null && !boundIn(e, stage)) outputs.push(`!${nxPath(stateFile(project, e))}`);
+    }
 
-    const dependsOn = task.dependsOn.map((id) => {
-      const [g, a, ...rest] = id.split(':');
-      const owner = `${g}:${a}`;
-      const name = rest.join(':');
-      return owner === project.id ? name : { projects: [names[owner]], target: name };
-    });
-
-    // The reactor projects the task needs that Maven's "-am" can miss (named in configuration, or
-    // added as dependencies while loading, as Eclipse Tycho does).
-    const projectList = [project.id, ...(project.reactorReferences || [])].join(',');
     const invocation = [maven, ...baseArgs(maven), '-B', '--no-transfer-progress', '-pl', projectList, '-am',
-      `-Dmojoio.only=${project.id}`,
-      // Not read by Maven: makes Nx's hash cover what it cannot hash itself (evaluated configuration,
-      // plugin versions, JDK, external dependencies).
-      `-Dmojoio.fingerprint=${fingerprint}`,
-      ...(((options && options.args) || [])), ...members.map((e) => e.invocation)].join(' ');
+      `-Dmojoio.only=${project.id}`, ...(i === 0 ? [] : [`-Dmojoio.from=${stage.from}`]),
+      ...(omit.length ? [`-Dmojoio.omit=${omit.join(',')}`] : []),
+      // Not read by Maven: makes Nx's hash cover the external dependencies the model resolved.
+      ...(project.resolved ? [`-Dmojoio.resolved=${resolved}`] : []),
+      ...(((options && options.args) || [])), stage.to].join(' ');
     // The extension fails a build that ended without building the selected project and leaves a marker
     // (a rare mvnd race: see docs/performance.md). That failure, and only that one, is retried once.
-    // The marker sits next to the state directory. A leftover one is removed first, so that only a
-    // failure of this run is retried.
-    const stateDir = path.posix.dirname(members[0].stateFile.replace('{projectRoot}', project.path === '' ? '.' : project.path));
-    const marker = `${path.posix.dirname(stateDir)}/not-built`;
+    // A leftover one is removed first, so that only a failure of this run is retried.
+    const marker = `${build === '' ? '.' : build}/mojo-io/not-built`;
     const command = process.platform === 'win32' ? invocation
       : `rm -f ${marker}; ${invocation} || { [ -f ${marker} ] && rm -f ${marker} && ${invocation}; }`;
 
-    targets[task.name] = {
+    targets[stage.name] = {
       executor: 'nx:run-commands',
       options: { command, cwd: '{workspaceRoot}' },
-      cache: cacheable,
+      cache: true,
       inputs,
-      outputs: [...new Set(outputs)],
+      outputs,
       dependsOn,
-      metadata: { technologies: ['maven'], description: `${task.name}: ${members.map((e) => e.plugin.split(':')[1] + ':' + e.goal).join(', ')}` },
+      metadata: { technologies: ['maven'], description: `${stage.name}: ${own.map((e) => e.plugin.split(':')[1] + ':' + e.goal).join(', ')}` },
     };
-  }
+  });
 
-  // Every lifecycle phase up to the goal is a target, like `mvn <phase>`: phases with no mojos bound are
-  // no-ops on the latest task before them, so `nx run-many -t verify` works whatever is bound.
-  const goal = (options && options.goal) || 'verify';
-  const goalIndex = DEFAULT_LIFECYCLE.indexOf(goal);
-  let latest = null;
-  for (const phase of DEFAULT_LIFECYCLE.slice(0, goalIndex < 0 ? DEFAULT_LIFECYCLE.length : goalIndex + 1)) {
-    if (targets[phase]) {
-      latest = phase;
-    } else {
-      // A runTogether group is named after its base phase; its hook phases resolve to it.
-      const group = tasks.find((t) => t.executions.some((id) => executions[id].canonicalPhase === phase));
+  // Every other lifecycle phase up to verify is a no-op on the stage that does it, as `mvn <phase>`.
+  for (const phase of DEFAULT_LIFECYCLE.slice(0, index('verify') + 1)) {
+    if (!targets[phase]) {
       targets[phase] = {
-        executor: 'nx:noop',
-        dependsOn: group ? [group.name] : latest ? [latest] : [],
-        cache: true,
-        metadata: { technologies: ['maven'], description: `${phase}: no mojos bound (lifecycle phase)` },
+        executor: 'nx:noop', dependsOn: [stageOf(phase)], cache: true,
+        metadata: { technologies: ['maven'], description: `${phase}: done by ${stageOf(phase)}` },
       };
-      if (group) latest = group.name;
     }
   }
   return targets;
@@ -302,19 +302,19 @@ const createNodes = [
   '**/pom.xml',
   async (pomFiles, options, context) => {
     if (!pomFiles.includes('pom.xml')) return []; // the reactor root drives everything
-    const graph = readGraph(context.workspaceRoot, pomFiles, options);
-    const names = projectNames(graph);
+    const model = readModel(context.workspaceRoot, pomFiles, options);
+    const names = projectNames(model);
     const results = [];
-    for (const p of graph.projects) {
+    for (const p of model.projects) {
       const root = p.path === '' ? '.' : p.path;
       results.push([path.join(p.path, 'pom.xml'), {
         projects: {
           [root]: {
             name: names[p.id],
             root,
-            projectType: p.packaging === 'pom' ? 'library' : 'library',
-            targets: targetsFor(p, graph, names, options),
-            metadata: { maven: { id: p.id, version: p.version, packaging: p.packaging } },
+            projectType: 'library',
+            targets: targetsFor(p, names, options),
+            metadata: { maven: { id: p.id, packaging: p.packaging } },
           },
         },
       }]);
@@ -327,16 +327,16 @@ const createNodes = [
 const createDependencies = async (options, context) => {
   const cacheDir = path.join(context.workspaceRoot, '.nx', 'workspace-data', 'mojo-io');
   if (!fs.existsSync(cacheDir)) return [];
-  const latest = fs.readdirSync(cacheDir).filter((f) => f.startsWith('graph-'))
+  const latest = fs.readdirSync(cacheDir).filter((f) => f.startsWith('model-'))
     .map((f) => path.join(cacheDir, f)).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0];
   if (!latest) return [];
-  const graph = JSON.parse(fs.readFileSync(latest, 'utf8'));
-  const names = projectNames(graph);
+  const model = JSON.parse(fs.readFileSync(latest, 'utf8'));
+  const names = projectNames(model);
   const deps = [];
-  for (const p of graph.projects) {
-    for (const up of p.dependsOn) {
-      if (names[up] && context.projects[names[p.id]] && context.projects[names[up]]) {
-        deps.push({ source: names[p.id], target: names[up], type: 'static', sourceFile: path.join(p.path, 'pom.xml') });
+  for (const p of model.projects) {
+    for (const up of p.upstream) {
+      if (names[up.id] && context.projects[names[p.id]] && context.projects[names[up.id]]) {
+        deps.push({ source: names[p.id], target: names[up.id], type: 'static', sourceFile: path.join(p.path, 'pom.xml') });
       }
     }
   }

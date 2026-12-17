@@ -16,9 +16,11 @@ import org.apache.maven.plugin.prefix.PluginPrefixResult;
 import org.apache.maven.project.MavenProject;
 
 /**
- * At the end of the session: makes what a fetch left the same each time ({@link FetchedRepository}), writes
- * the task graph (dry run), and checks that a build restricted with {@code mojoio.only} really built the
- * projects it names.
+ * At the start of the session: hands Maven what {@code mojoio.artifacts} names ({@link HandedArtifacts}).
+ * Once the projects are read: refuses what a release or a fetch cannot hold. At the end: makes what a
+ * fetch left the same each time ({@link FetchedRepository}), checks that a build restricted with
+ * {@code mojoio.only} really built the projects it names, and says where Maven made a main artifact that
+ * a tool expected elsewhere ({@code mojoio.artifact.expect}).
  */
 @Named("mojo-io")
 @Singleton
@@ -28,8 +30,8 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
     static final String NOT_BUILT_MARKER = "mojo-io/not-built";
     static final String NOT_BUILT_MESSAGE = "[mojo-io] NOT BUILT";
 
-    private final TaskGraphCollector graph;
     private final MojoIoExecutionStrategy strategy;
+    private final HandedArtifacts handed;
     private final PluginPrefixResolver prefixes;
     private final MojoDescriptorCreator mojos;
     private final RuntimeInformation runtime;
@@ -96,26 +98,33 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
     }
 
     @Inject
-    public MojoIoLifecycleParticipant(TaskGraphCollector graph, MojoIoExecutionStrategy strategy,
+    public MojoIoLifecycleParticipant(MojoIoExecutionStrategy strategy, HandedArtifacts handed,
                                       PluginPrefixResolver prefixes, MojoDescriptorCreator mojos,
                                       RuntimeInformation runtime, TestReport testReport, FetchSession fetch) {
+        this.handed = handed;
         this.fetch = fetch;
         this.testReport = testReport;
         this.prefixes = prefixes;
         this.mojos = mojos;
         this.runtime = runtime;
-        this.graph = graph;
         this.strategy = strategy;
     }
 
     /**
-     * Resolving for a fetch: p2's mirrors are not used ({@link TychoFetch#mirrorsOff}), before Tycho asks
-     * any p2 repository, so that what is fetched comes from the repository named and nowhere else.
+     * What {@code mojoio.artifacts} names is handed to Maven before any project is read. Resolving for a
+     * fetch: p2's mirrors are not used ({@link TychoFetch#mirrorsOff}), before Tycho asks any p2 repository,
+     * so that what is fetched comes from the repository named and nowhere else.
      */
     @Override
     public void afterSessionStart(MavenSession session) throws MavenExecutionException {
-        var config = MojoIoConfig.from(session);
-        if (config.enabled() && config.resolve()) {
+        MojoIoConfig config;
+        try {
+            config = MojoIoConfig.from(session);
+            handed.use(config.artifacts());
+        } catch (Resolution.Refused e) {
+            throw new MavenExecutionException(e.getMessage(), (java.io.File) null);
+        }
+        if (config.resolve() != MojoIoConfig.Resolve.NONE) {
             TychoFetch.mirrorsOff(session);
             if (!session.isOffline()) {
                 fetch.reserve(session);
@@ -129,30 +138,22 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
      */
     @Override
     public void afterProjectsRead(MavenSession session) throws MavenExecutionException {
+        var config = MojoIoConfig.from(session);
+        for (MavenProject project : session.getProjects()) {
+            if (!config.runs(project)) continue;
+            try {
+                ReleaseVersion.check(project, config.releaseVersion());
+            } catch (Resolution.Refused e) {
+                throw new MavenExecutionException(e.getMessage(), project.getFile());
+            }
+        }
         try {
-            TestRuns.exitCode(session, System.getProperty("mvnd.id") != null, TestRuns.commandLine());
+            ReleaseFiles.unserved(config.releaseUnserved(), config.releaseVersion());
         } catch (Resolution.Refused e) {
             throw new MavenExecutionException(e.getMessage(),
                     session.getTopLevelProject() == null ? null : session.getTopLevelProject().getFile());
         }
-        var config = MojoIoConfig.from(session);
-        if (config.enabled()) {
-            for (MavenProject project : session.getProjects()) {
-                if (!config.runs(project)) continue;
-                try {
-                    ReleaseVersion.check(project, config.releaseVersion());
-                } catch (Resolution.Refused e) {
-                    throw new MavenExecutionException(e.getMessage(), project.getFile());
-                }
-            }
-            try {
-                ReleaseFiles.unserved(config.releaseUnserved(), config.releaseVersion());
-            } catch (Resolution.Refused e) {
-                throw new MavenExecutionException(e.getMessage(),
-                        session.getTopLevelProject() == null ? null : session.getTopLevelProject().getFile());
-            }
-        }
-        if (!config.enabled() || !config.resolve()) {
+        if (config.resolve() == MojoIoConfig.Resolve.NONE) {
             return;
         }
         if (FetchedRepository.own(session) == null) {
@@ -188,17 +189,17 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
     @Override
     public void afterSessionEnd(MavenSession session) throws MavenExecutionException {
         StateFiles.reset();
+        handed.clear();
         MojoIoConfig config = MojoIoConfig.from(session);
         boolean failed = session.getResult() != null && session.getResult().hasExceptions();
-        fetch.finish(session.getResult(), config.enabled() && !failed);
-        if (!config.enabled()) return;
-        if (config.graphOutput() != null) {
-            graph.write(session, config.graphOutputs(), config.granularity());
+        fetch.finish(session.getResult(), !failed);
+        if (config.describes()) {
             return;
         }
         try {
             checkSelected(session, config);
             if (!failed) {
+                expected(session, config);
                 released(session, config);
             }
         } catch (MavenExecutionException failure) {
@@ -232,6 +233,29 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
         } catch (java.io.IOException e) {
             throw new MavenExecutionException("[mojo-io] what a release is given of " + project.getId()
                     + " could not be written: " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Says by name where the one project whose mojos ran has a main artifact elsewhere than a tool expected
+     * ({@code mojoio.artifact.expect}), or none: the tool predicted it from the model, and what depends on
+     * it by that path will not find it. Fails nothing.
+     */
+    private static void expected(MavenSession session, MojoIoConfig config) {
+        if (config.artifactExpect() == null || session.getProjects() == null) {
+            return;
+        }
+        java.util.List<MavenProject> running = session.getProjects().stream().filter(config::runs).toList();
+        if (running.size() != 1) {
+            return;
+        }
+        MavenProject project = running.get(0);
+        java.io.File made = project.getArtifact() == null ? null : project.getArtifact().getFile();
+        java.nio.file.Path at = made == null || !made.isFile() ? null : made.toPath().toAbsolutePath().normalize();
+        if (!config.artifactExpect().equals(at)) {
+            org.slf4j.LoggerFactory.getLogger(MojoIoLifecycleParticipant.class).warn(
+                    "[mojo-io] ARTIFACT {} was expected at {}, and Maven made {}", Model.id(project),
+                    config.artifactExpect(), at == null ? "no main artifact file" : at.toString());
         }
     }
 

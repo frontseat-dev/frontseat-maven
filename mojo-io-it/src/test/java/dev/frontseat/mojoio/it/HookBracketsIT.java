@@ -1,46 +1,24 @@
 package dev.frontseat.mojoio.it;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.file.Files;
-import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
  * Hooks around a phase (pre-/post-integration-test; Maven 4's before:/after:) hold process-local
- * state, so the graph marks them runTogether and a build system must run each bracket as one task.
+ * state, so a build system runs each bracket in one Maven, as a stage of the project.
  */
 class HookBracketsIT {
-
-    @Test
-    void graphGroupsAPhaseWithItsHooks() throws Exception {
-        MavenBuild build = MavenBuild.checkout("it-hooks", "hooks-graph", "checkout");
-        build.run("verify", "-Dmojoio.graph.output=graph.json");
-        JsonNode project = new ObjectMapper().readTree(build.dir().resolve("graph.json").toFile()).get("projects").get(0);
-        List<String> bracket = new ArrayList<>();
-        for (JsonNode e : project.get("executions")) {
-            if ("integration-test".equals(e.get("runTogether").asText(null))) {
-                bracket.add(e.get("executionId").asText()); // phase names differ: Maven 4 reports before:/after:
-            }
-            if (e.get("goal").asText().equals("compile")) {
-                assertTrue(e.get("runTogether").isNull(), "phases without hooks are not grouped");
-            }
-        }
-        assertEquals(List.of("start-server", "default", "stop-server"), bracket);
-    }
 
     @Test
     void buildSystemRunsTheBracketAsOneTask() throws Exception {
         MavenBuild build = MavenBuild.checkout("it-hooks", "hooks-run", "checkout");
         List<ReferenceBuildSystem.Outcome> outcomes =
                 new ReferenceBuildSystem(build, MavenBuild.emptyDir("hooks-run", "bs")).build("verify");
-        assertTrue(outcomes.stream().anyMatch(o -> o.task().endsWith(":integration-test")), outcomes.toString());
+        assertTrue(outcomes.stream().anyMatch(o -> o.task().endsWith(":verify")), outcomes.toString());
         assertTrue(Files.isRegularFile(build.dir().resolve("target/failsafe-reports/TEST-sample.hooks.ServerIT.xml")));
 
         // Control: splitting the bracket into per-phase tasks loses the "server" between processes.

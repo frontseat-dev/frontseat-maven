@@ -18,8 +18,8 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 
 /**
- * What a build system that runs Maven where nothing can be downloaded is told by the graph: where each
- * project's graph is wanted, whether a test execution is skipped, and every artifact the build resolves,
+ * What a build system that runs Maven where nothing can be downloaded is told by the model: where each
+ * project's model is wanted, how many tests a run ran, and every artifact the build resolves,
  * with where it came from and its checksum, so that one online run fetches all an offline build reads.
  */
 class EvaluationIT {
@@ -94,69 +94,58 @@ class EvaluationIT {
         assertTrue(report.required("complete").booleanValue());
     }
 
-    /** The same graph is written to every file named, so each project of a reactor can be given one. */
+    /** The same model is written to every file named, so each project of a reactor can be given one. */
     @Test
-    void theGraphIsWrittenToEachFileNamed() throws Exception {
-        MavenBuild build = MavenBuild.checkout(PROJECT, "graph-files", "a");
-        build.run("verify", "-Dmojoio.graph.output=graph.json,lib/graph.json,app/graph.json");
-        String root = Files.readString(build.dir().resolve("graph.json"));
-        assertEquals(root, Files.readString(build.dir().resolve("lib/graph.json")));
-        assertEquals(root, Files.readString(build.dir().resolve("app/graph.json")));
+    void theModelIsWrittenToEachFileNamed() throws Exception {
+        MavenBuild build = MavenBuild.checkout(PROJECT, "model-files", "a");
+        build.run("validate", "-b", "mojoio-describe", "-Dmojoio.describe=model.json,lib/model.json,app/model.json");
+        String root = Files.readString(build.dir().resolve("model.json"));
+        assertEquals(root, Files.readString(build.dir().resolve("lib/model.json")));
+        assertEquals(root, Files.readString(build.dir().resolve("app/model.json")));
         JsonNode app = project(JSON.readTree(root), "com.example.evaluation:app");
-        assertEquals("{projectRoot}/target", app.get("buildDirectory").asText());
+        assertEquals("app/target", app.get("buildDirectory").asText());
     }
 
     /**
-     * A test execution says whether it is skipped: by a property its POM sets, it is; with nothing set,
-     * it is not; where a mojo before it may set the property when the build runs, nobody can say.
+     * Resolving a project's dependencies alone ({@code dependencies}) lists them, of every scope, and reads
+     * no plugin; resolving what its build reads ({@code build}) lists the plugins it runs too. The control
+     * of what each leaves: an offline build of what the dependencies alone fetched fails for want of a
+     * plugin, and one of what the build fetched passes ({@link #whatTheBuildResolvesIsWrittenAndFetchedForAnOfflineBuild}).
      */
     @Test
-    void aTestExecutionSaysWhetherItIsSkipped() throws Exception {
-        MavenBuild build = MavenBuild.checkout(PROJECT, "skip", "a");
-        build.run("verify", "-Dmojoio.graph.output=graph.json");
-        JsonNode graph = JSON.readTree(build.dir().resolve("graph.json").toFile());
-        assertEquals("true", surefire(graph, "skipped").get("skip").asText());
-        assertEquals("false", surefire(graph, "lib").get("skip").asText());
-        assertTrue(surefire(graph, "skipped-at-runtime").get("skip").isNull(),
-                "a property read from a file by an earlier mojo decides it");
-        // As Maven decides it when the build runs.
-        MavenBuild.Result run = build.run("verify");
-        assertTrue(run.log().contains("Tests are skipped."), run.log());
-    }
-
-    /**
-     * Failsafe's integration tests skipped by {@code skipITs} say they are skipped. The control: with
-     * nothing set, they are not. The server the project starts before them is taken out, since a mojo
-     * nobody declared, run before, leaves whether they are skipped to the build.
-     */
-    @Test
-    void anIntegrationTestSkippedBySkipITsSaysItIsSkipped() throws Exception {
-        MavenBuild build = MavenBuild.checkout("it-hooks", "skip-its", "a");
-        Path pom = build.dir().resolve("pom.xml");
-        String xml = Files.readString(pom);
-        int server = xml.lastIndexOf("<plugin>", xml.indexOf("<artifactId>exec-maven-plugin</artifactId>"));
-        Files.writeString(pom, xml.substring(0, server) + xml.substring(xml.indexOf("</plugin>", server) + "</plugin>".length()));
-        assertFalse(Files.readString(pom).contains("exec-maven-plugin"));
-        build.run("verify", "-DskipITs", "-Dmojoio.graph.output=graph.json");
-        assertEquals("true", failsafe(JSON.readTree(build.dir().resolve("graph.json").toFile())).get("skip").asText());
-        build.run("verify", "-Dmojoio.graph.output=graph.json");
-        assertEquals("false", failsafe(JSON.readTree(build.dir().resolve("graph.json").toFile())).get("skip").asText());
-    }
-
-    private static JsonNode failsafe(JsonNode graph) {
-        for (JsonNode e : project(graph, "com.example.samples:it-hooks").get("executions")) {
-            if (e.get("plugin").asText().equals("org.apache.maven.plugins:maven-failsafe-plugin")
-                    && e.get("goal").asText().equals("integration-test")) {
-                return e;
-            }
+    void dependenciesAloneAreResolvedWithoutThePluginsTheBuildReads() throws Exception {
+        MavenBuild online = MavenBuild.checkout(PROJECT, "resolve-dependencies", "online");
+        Path fetched = online.dir().resolveSibling("fetched");
+        MavenBuild.deleteTree(fetched);
+        online.run("validate", "-b", "mojoio-describe", "-Dmojoio.resolve=dependencies", "-Dmojoio.describe=model.json",
+                "-Dmaven.repo.local=" + fetched);
+        JsonNode lib = project(JSON.readTree(online.dir().resolve("model.json").toFile()), "com.example.evaluation:lib");
+        assertEquals("test", resolved(lib, "org.junit.jupiter:junit-jupiter-api:jar:5.11.4").get("scope").asText());
+        for (JsonNode r : lib.get("resolved")) {
+            assertEquals("dependency", r.get("for").asText(), r.toString());
         }
-        throw new AssertionError("no failsafe integration-test in " + graph);
+        MavenBuild offline = MavenBuild.checkout(PROJECT, "resolve-dependencies", "offline");
+        Path own = offline.dir().resolveSibling("offline-repository");
+        MavenBuild.deleteTree(own);
+        MavenBuild.Result failed = offline.runAllowingFailure("-o", "verify",
+                "-Dmaven.repo.local=" + own, "-Dmaven.repo.local.tail=" + fetched);
+        assertNotEquals(0, failed.exitCode(), failed.log());
+
+        MavenBuild build = MavenBuild.checkout(PROJECT, "resolve-dependencies", "build");
+        build.run("validate", "-b", "mojoio-describe", "-Dmojoio.resolve=build", "-Dmojoio.describe=model.json",
+                "-Dmaven.repo.local=" + build.emptyRepository());
+        JsonNode built = project(JSON.readTree(build.dir().resolve("model.json").toFile()), "com.example.evaluation:lib");
+        boolean plugin = false;
+        for (JsonNode r : built.get("resolved")) {
+            plugin |= r.get("for").asText().equals("plugin");
+        }
+        assertTrue(plugin, built.get("resolved").toString());
     }
 
     /**
      * Resolving online writes every artifact each project's build resolves, with the repository it came
      * from and its sha256, and leaves in the local repository all that an offline build then reads: the
-     * test provider surefire resolves only when tests run among it. The control: the graph alone, which
+     * test provider surefire resolves only when tests run among it. The control: the model alone, which
      * resolves nothing, leaves too little for the same offline build.
      */
     @Test
@@ -164,9 +153,9 @@ class EvaluationIT {
         MavenBuild online = MavenBuild.checkout(PROJECT, "resolve", "online");
         Path fetched = online.dir().resolveSibling("fetched");
         MavenBuild.deleteTree(fetched);
-        online.run("verify", "-Dmojoio.resolve=true", "-Dmojoio.graph.output=graph.json",
+        online.run("validate", "-b", "mojoio-describe", "-Dmojoio.resolve=build", "-Dmojoio.describe=model.json",
                 "-Dmaven.repo.local=" + fetched);
-        JsonNode lib = project(JSON.readTree(online.dir().resolve("graph.json").toFile()), "com.example.evaluation:lib");
+        JsonNode lib = project(JSON.readTree(online.dir().resolve("model.json").toFile()), "com.example.evaluation:lib");
         JsonNode api = resolved(lib, "org.junit.jupiter:junit-jupiter-api:jar:5.11.4");
         Path jar = fetched.resolve(api.get("path").asText());
         // The repository the resolver recorded beside the jar: Central, or the mirror that stands in for it.
@@ -198,7 +187,7 @@ class EvaluationIT {
         MavenBuild dry = MavenBuild.checkout(PROJECT, "resolve", "dry");
         Path described = dry.dir().resolveSibling("described");
         MavenBuild.deleteTree(described);
-        dry.run("verify", "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + described);
+        dry.run("validate", "-b", "mojoio-describe", "-Dmojoio.describe=model.json", "-Dmaven.repo.local=" + described);
         MavenBuild control = MavenBuild.checkout(PROJECT, "resolve", "control");
         Path controlOwn = control.dir().resolveSibling("control-repository");
         MavenBuild.deleteTree(controlOwn);
@@ -222,9 +211,9 @@ class EvaluationIT {
                         + "        </plugin>\n      </plugins>\n    </pluginManagement>\n  </build>\n\n  <dependencyManagement>\n"));
         Path fetched = online.dir().resolveSibling("fetched");
         MavenBuild.deleteTree(fetched);
-        online.run("verify", "-Dmojoio.resolve=true", "-Dmojoio.graph.output=graph.json",
+        online.run("validate", "-b", "mojoio-describe", "-Dmojoio.resolve=build", "-Dmojoio.describe=model.json",
                 "-Dmaven.repo.local=" + fetched);
-        JsonNode lib = project(JSON.readTree(online.dir().resolve("graph.json").toFile()), "com.example.evaluation:lib");
+        JsonNode lib = project(JSON.readTree(online.dir().resolve("model.json").toFile()), "com.example.evaluation:lib");
         assertEquals("test-provider",
                 resolved(lib, "org.apache.maven.surefire:surefire-junit-platform:jar:3.6.0").get("for").asText());
         for (JsonNode r : lib.get("resolved")) {
@@ -255,10 +244,10 @@ class EvaluationIT {
         assertTrue(Files.readString(pom).contains("<version>3.5.3</version>"));
         Path fetched = online.dir().resolveSibling("fetched");
         MavenBuild.deleteTree(fetched);
-        MavenBuild.Result resolved = online.runAllowingFailure("verify", "-Dmojoio.resolve=true",
-                "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + fetched);
+        MavenBuild.Result resolved = online.runAllowingFailure("validate", "-b", "mojoio-describe", "-Dmojoio.resolve=build",
+                "-Dmojoio.describe=model.json", "-Dmaven.repo.local=" + fetched);
         assertEquals(0, resolved.exitCode(), resolved.log());
-        JsonNode project = project(JSON.readTree(online.dir().resolve("graph.json").toFile()),
+        JsonNode project = project(JSON.readTree(online.dir().resolve("model.json").toFile()),
                 "com.example.samples:it-hooks");
         JsonNode provider = resolved(project, "org.apache.maven.surefire:surefire-junit-platform:jar:3.5.3");
         assertEquals("test-provider", provider.get("for").asText());
@@ -320,7 +309,7 @@ class EvaluationIT {
         MavenBuild online = MavenBuild.checkout(project, "same-bytes", project + "-" + which);
         Path repository = online.dir().resolveSibling(project + "-" + which + "-repository");
         MavenBuild.deleteTree(repository);
-        online.run("verify", "-Dmojoio.resolve=true", "-Dmojoio.graph.output=graph.json", "-Declipse.p2.mirrors=false",
+        online.run("validate", "-b", "mojoio-describe", "-Dmojoio.resolve=build", "-Dmojoio.describe=model.json", "-Declipse.p2.mirrors=false",
                 "-Dmaven.repo.local=" + repository);
         Map<String, String> out = new TreeMap<>();
         try (Stream<Path> files = Files.walk(repository)) {
@@ -340,7 +329,7 @@ class EvaluationIT {
         refused("refused-unversioned-plugin", "unversioned-plugin");
         // The control: the same artifacts at exact versions are resolved.
         MavenBuild exact = MavenBuild.checkout("exact-versions", "refused", "exact");
-        MavenBuild.Result result = exact.run("verify", "-Dmojoio.resolve=true", "-Dmojoio.graph.output=graph.json",
+        MavenBuild.Result result = exact.run("validate", "-b", "mojoio-describe", "-Dmojoio.resolve=build", "-Dmojoio.describe=model.json",
                 "-Dmaven.repo.local=" + exact.emptyRepository());
         assertFalse(result.log().contains("[mojo-io] REFUSED"), result.log());
     }
@@ -354,18 +343,18 @@ class EvaluationIT {
     @Test
     void aGoalWhosePluginMavenWouldTakeFromARepositoryIsRefusedInAFetch() {
         MavenBuild build = MavenBuild.checkout("exact-versions", "refused", "prefix");
-        MavenBuild.Result prefix = build.runAllowingFailure("versions:help", "-Dmojoio.resolve=true",
-                "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + build.emptyRepository());
+        MavenBuild.Result prefix = build.runAllowingFailure("versions:help", "-b", "mojoio-describe", "-Dmojoio.resolve=build",
+                "-Dmojoio.describe=model.json", "-Dmaven.repo.local=" + build.emptyRepository());
         assertNotEquals(0, prefix.exitCode(), prefix.log());
         assertTrue(prefix.log().contains("[mojo-io] REFUSED plugin-prefix: versions:help"), prefix.log());
         MavenBuild.Result unversioned = build.runAllowingFailure("org.codehaus.mojo:versions-maven-plugin:help",
-                "-Dmojoio.resolve=true", "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + build.emptyRepository());
+                "-b", "mojoio-describe", "-Dmojoio.resolve=build", "-Dmojoio.describe=model.json", "-Dmaven.repo.local=" + build.emptyRepository());
         assertNotEquals(0, unversioned.exitCode(), unversioned.log());
         assertTrue(unversioned.log().contains("[mojo-io] REFUSED unversioned-plugin: org.codehaus.mojo:versions-maven-plugin:help"),
                 unversioned.log());
 
-        MavenBuild.Result declared = build.run("test-compile", "surefire:test", "-Dmojoio.resolve=true",
-                "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + build.emptyRepository());
+        MavenBuild.Result declared = build.run("test-compile", "surefire:test", "-b", "mojoio-describe", "-Dmojoio.resolve=build",
+                "-Dmojoio.describe=model.json", "-Dmaven.repo.local=" + build.emptyRepository());
         assertFalse(declared.log().contains("[mojo-io] REFUSED"), declared.log());
     }
 
@@ -416,11 +405,11 @@ class EvaluationIT {
                   </dependencies>
                 </project>
                 """);
-        MavenBuild.Result aggregating = build.run("versions:set", "-DnewVersion=2.0.0", "-Dmojoio.resolve=true",
-                "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + build.emptyRepository());
+        MavenBuild.Result aggregating = build.run("versions:set", "-DnewVersion=2.0.0", "-b", "mojoio-describe", "-Dmojoio.resolve=build",
+                "-Dmojoio.describe=model.json", "-Dmaven.repo.local=" + build.emptyRepository());
         assertFalse(aggregating.log().contains("[mojo-io] REFUSED"), aggregating.log());
-        MavenBuild.Result each = build.runAllowingFailure("versions:display-dependency-updates", "-Dmojoio.resolve=true",
-                "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + build.emptyRepository());
+        MavenBuild.Result each = build.runAllowingFailure("versions:display-dependency-updates", "-b", "mojoio-describe", "-Dmojoio.resolve=build",
+                "-Dmojoio.describe=model.json", "-Dmaven.repo.local=" + build.emptyRepository());
         assertNotEquals(0, each.exitCode(), each.log());
         assertTrue(each.log().contains("[mojo-io] REFUSED plugin-prefix: versions:display-dependency-updates"), each.log());
         assertTrue(each.log().contains("com.example.refused:module"), each.log());
@@ -439,8 +428,8 @@ class EvaluationIT {
         Files.createDirectories(marker.getParent());
         Files.writeString(marker, "kept\n");
         try {
-            MavenBuild.Result result = build.runAllowingFailure("verify", "-Dmojoio.resolve=true",
-                    "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + shared);
+            MavenBuild.Result result = build.runAllowingFailure("validate", "-b", "mojoio-describe", "-Dmojoio.resolve=build",
+                    "-Dmojoio.describe=model.json", "-Dmaven.repo.local=" + shared);
             assertNotEquals(0, result.exitCode(), result.log());
             assertTrue(result.log().contains("[mojo-io] REFUSED shared-repository:"), result.log());
             assertTrue(Files.isRegularFile(marker), "what the shared repository keeps is left in it");
@@ -453,7 +442,7 @@ class EvaluationIT {
     void aFetchCannotBorrowFromAnotherLocalRepository() throws Exception {
         MavenBuild build = MavenBuild.checkout("exact-versions", "refused", "chained");
         Path tail = Files.createDirectories(build.dir().resolveSibling("existing-tail"));
-        var result = build.runAllowingFailure("validate", "-Dmojoio.resolve=true", "-Dmojoio.graph.output=graph.json",
+        var result = build.runAllowingFailure("validate", "-b", "mojoio-describe", "-Dmojoio.resolve=build", "-Dmojoio.describe=model.json",
                 "-Dmaven.repo.local=" + build.emptyRepository(), "-Dmaven.repo.local.tail=" + tail);
         assertNotEquals(0, result.exitCode(), result.log());
         assertTrue(result.log().contains("REFUSED shared-repository:"), result.log());
@@ -466,25 +455,21 @@ class EvaluationIT {
         Path marker = repository.resolve("dev/example/resolver-status.properties");
         Files.createDirectories(marker.getParent());
         Files.writeString(marker, "shared data");
-        var attempt = build.runAllowingFailure("verify", "-Dmojoio.resolve=true",
-                "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + repository);
+        var attempt = build.runAllowingFailure("validate", "-b", "mojoio-describe", "-Dmojoio.resolve=build",
+                "-Dmojoio.describe=model.json", "-Dmaven.repo.local=" + repository);
         assertNotEquals(0, attempt.exitCode(), attempt.log());
         assertTrue(attempt.log().contains("[mojo-io] REFUSED shared-repository:"), attempt.log());
         assertEquals("shared data", Files.readString(marker));
     }
 
     @Test
-    void anInvalidModelOrDisabledExtensionLeavesNoReservation() throws Exception {
+    void anInvalidModelLeavesNoReservation() throws Exception {
         MavenBuild build = MavenBuild.checkout("exact-versions", "model-reservation", "reactor");
         Path repository = build.emptyRepository();
         Path pom = build.dir().resolve("pom.xml");
-        String valid = Files.readString(pom);
         Files.writeString(pom, "<project>");
         String local = "-Dmaven.repo.local=" + repository;
-        assertNotEquals(0, build.runAllowingFailure("validate", "-Dmojoio.resolve=true", local).exitCode());
-        assertFalse(Files.exists(repository.resolve(".mojo-io-fetch")));
-        Files.writeString(pom, valid);
-        build.run("validate", "-Dmojoio.enabled=false", "-Dmojoio.resolve=true", local);
+        assertNotEquals(0, build.runAllowingFailure("validate", "-Dmojoio.resolve=build", local).exitCode());
         assertFalse(Files.exists(repository.resolve(".mojo-io-fetch")));
     }
 
@@ -513,7 +498,7 @@ class EvaluationIT {
                 Files.writeString(build.dir().resolve("pom.xml"), header + use
                         + "<groupId>dev.example</groupId><artifactId>consumer</artifactId><version>1</version>"
                         + "<packaging>pom</packaging>" + remote + "</project>");
-                var run = build.runAllowingFailure("validate", "-Dmojoio.resolve=true", "-Dmojoio.graph.output=graph.json",
+                var run = build.runAllowingFailure("validate", "-b", "mojoio-describe", "-Dmojoio.resolve=build", "-Dmojoio.describe=model.json",
                         "-Dmaven.repo.local=" + build.emptyRepository());
                 if (version.startsWith("[")) {
                     assertNotEquals(0, run.exitCode(), run.log());
@@ -540,29 +525,20 @@ class EvaluationIT {
 
     private static void refused(String project, String reason) {
         MavenBuild build = MavenBuild.checkout(project, "refused", project);
-        MavenBuild.Result result = build.runAllowingFailure("verify", "-Dmojoio.resolve=true",
-                "-Dmojoio.graph.output=graph.json", "-Dmaven.repo.local=" + build.emptyRepository());
+        MavenBuild.Result result = build.runAllowingFailure("validate", "-b", "mojoio-describe", "-Dmojoio.resolve=build",
+                "-Dmojoio.describe=model.json", "-Dmaven.repo.local=" + build.emptyRepository());
         assertNotEquals(0, result.exitCode(), result.log());
         assertTrue(result.log().contains("[mojo-io] REFUSED " + reason + ":"), project + "\n" + result.log());
     }
 
 
-    private static JsonNode project(JsonNode graph, String id) {
-        for (JsonNode p : graph.get("projects")) {
+    private static JsonNode project(JsonNode model, String id) {
+        for (JsonNode p : model.get("projects")) {
             if (p.get("id").asText().equals(id)) {
                 return p;
             }
         }
-        throw new AssertionError("no project " + id + " in " + graph);
-    }
-
-    private static JsonNode surefire(JsonNode graph, String artifactId) {
-        for (JsonNode e : project(graph, "com.example.evaluation:" + artifactId).get("executions")) {
-            if (e.get("plugin").asText().equals("org.apache.maven.plugins:maven-surefire-plugin")) {
-                return e;
-            }
-        }
-        throw new AssertionError("no surefire execution in " + artifactId);
+        throw new AssertionError("no project " + id + " in " + model);
     }
 
     private static JsonNode resolved(JsonNode project, String coordinate) {

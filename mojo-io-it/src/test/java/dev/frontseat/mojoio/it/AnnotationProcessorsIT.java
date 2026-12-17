@@ -1,7 +1,6 @@
 package dev.frontseat.mojoio.it;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -11,37 +10,42 @@ import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
 
 /**
- * The compiler with annotationProcessorPaths: cacheable, and a different processor version is a
- * different fingerprint. A SNAPSHOT processor can change under the same version: not cacheable.
+ * The compiler with annotationProcessorPaths: a fetch resolves each processor at the version the compiler
+ * would take, evaluated as the compiler's configuration is, and refuses one that can change under the
+ * same version (a SNAPSHOT) by name.
  */
 class AnnotationProcessorsIT {
 
     private static final String PROJECT = "annotation-processors";
 
-    private static JsonNode compile(MavenBuild build, String... flags) {
-        String[] goals = new String[flags.length + 1];
-        goals[0] = "compile";
-        System.arraycopy(flags, 0, goals, 1, flags.length);
-        return TaskGraph.execution(TaskGraph.project(TaskGraph.export(build, goals), PROJECT), "compile");
+    private static JsonNode fetched(MavenBuild build, String... flags) {
+        String[] args = new String[flags.length + 3];
+        args[0] = "-Dmojoio.resolve=build";
+        args[1] = "-Dmaven.repo.local=" + build.emptyRepository();
+        args[2] = "validate";
+        System.arraycopy(flags, 0, args, 3, flags.length);
+        return ModelFile.project(ModelFile.describe(build, args), PROJECT);
     }
 
     @Test
-    void processorPathsCountByVersion() {
+    void processorPathsAreFetchedAtTheirVersion() {
         MavenBuild build = MavenBuild.checkout(PROJECT, "processors", "checkout");
-        JsonNode compile = compile(build);
-        assertTrue(compile.get("cacheable").asBoolean(), compile.toString());
-        assertEquals(compile.get("fingerprint"), compile(build).get("fingerprint"), "stable across exports");
-        assertNotEquals(compile.get("fingerprint"), compile(build, "-Dlombok.version=1.18.34").get("fingerprint"),
-                "another processor version");
+        assertEquals("annotation-processor",
+                ModelFile.resolved(fetched(build), "org.projectlombok:lombok:jar:1.18.30").get("for").asText());
+        assertEquals("annotation-processor", ModelFile.resolved(fetched(build, "-Dlombok.version=1.18.34"),
+                "org.projectlombok:lombok:jar:1.18.34").get("for").asText(), "another processor version");
 
-        JsonNode snapshot = compile(build, "-Dlombok.version=1.18.99-SNAPSHOT");
-        assertFalse(snapshot.get("cacheable").asBoolean());
-        assertTrue(snapshot.get("reason").asText().contains("can change under the same version"), snapshot.toString());
+        MavenBuild.Result snapshot = build.runAllowingFailure("-b", "mojoio-describe", "-Dmojoio.describe=model.json",
+                "-Dmojoio.resolve=build", "-Dmaven.repo.local=" + build.emptyRepository(),
+                "-Dlombok.version=1.18.99-SNAPSHOT", "validate");
+        assertNotEquals(0, snapshot.exitCode(), snapshot.log());
+        assertTrue(snapshot.log().contains("[mojo-io] REFUSED snapshot: org.projectlombok:lombok:1.18.99-SNAPSHOT"),
+                snapshot.log());
     }
 
-    /** No version in the path: the compiler takes it from dependency management, and so does the fingerprint. */
+    /** No version in the path: the compiler takes it from dependency management, and so does the fetch. */
     @Test
-    void managedProcessorVersionsAreInTheFingerprint() throws Exception {
+    void managedProcessorVersionsAreFetched() throws Exception {
         MavenBuild build = MavenBuild.checkout(PROJECT, "processors-managed", "checkout");
         Path pom = build.dir().resolve("pom.xml");
         Files.writeString(pom, Files.readString(pom)
@@ -59,9 +63,7 @@ class AnnotationProcessorsIT {
                   </dependencyManagement>
 
                   <dependencies>"""));
-        JsonNode compile = compile(build);
-        assertTrue(compile.get("cacheable").asBoolean(), compile.toString());
-        assertNotEquals(compile.get("fingerprint"), compile(build, "-Dlombok.version=1.18.34").get("fingerprint"),
-                "another managed processor version");
+        assertEquals("annotation-processor", ModelFile.resolved(fetched(build, "-Dlombok.version=1.18.34"),
+                "org.projectlombok:lombok:jar:1.18.34").get("for").asText(), "the managed processor version");
     }
 }

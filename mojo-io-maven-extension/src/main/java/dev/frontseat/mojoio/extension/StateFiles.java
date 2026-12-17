@@ -74,7 +74,7 @@ final class StateFiles {
 
     /** {@code groupId:artifactId:version:goal@executionId}. */
     static String executionId(MojoExecution m) {
-        return Fingerprint.mojoId(m) + "@" + m.getExecutionId();
+        return m.getGroupId() + ":" + m.getArtifactId() + ":" + m.getVersion() + ":" + m.getGoal() + "@" + m.getExecutionId();
     }
 
     /** The identity used to decide whether a recorded execution is part of the current plan. */

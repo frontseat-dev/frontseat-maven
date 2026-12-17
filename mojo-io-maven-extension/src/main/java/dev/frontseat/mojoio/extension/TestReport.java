@@ -51,8 +51,6 @@ public final class TestReport implements MojoExecutionListener {
     public synchronized void beforeMojoExecution(MojoExecutionEvent event) {
         MavenSession session = event.getSession();
         if (destination(session) == null || !supported(event.getExecution())) return;
-        var config = MojoIoConfig.from(session);
-        if (!config.enabled() || config.graphOutput() != null) return;
         Counts count = counts(session);
         try {
             if (skipped(event)) return;

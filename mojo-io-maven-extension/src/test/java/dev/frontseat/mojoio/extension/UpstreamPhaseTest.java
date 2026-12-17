@@ -13,7 +13,7 @@ class UpstreamPhaseTest {
         Map<String, Object> dependency = new HashMap<>();
         dependency.put("type", type);
         dependency.put("classifier", classifier);
-        return TaskGraphCollector.upstreamPhase(dependency, "ready");
+        return Upstream.upstreamPhase(dependency, "ready");
     }
 
     @Test
@@ -39,34 +39,19 @@ class UpstreamPhaseTest {
         Map<String, Object> dependency = new HashMap<>();
         dependency.put("type", "jar");
         dependency.put("replacedAt", "package");
-        assertEquals("package", TaskGraphCollector.upstreamPhase(dependency, "ready"));
+        assertEquals("package", Upstream.upstreamPhase(dependency, "ready"));
         dependency.put("replacedAt", "verify");
-        assertEquals("verify", TaskGraphCollector.upstreamPhase(dependency, "ready"));
-        assertEquals("verify", TaskGraphCollector.upstreamPhase(dependency, "package"));
+        assertEquals("verify", Upstream.upstreamPhase(dependency, "ready"));
+        assertEquals("verify", Upstream.upstreamPhase(dependency, "package"));
         dependency.put("replacedAt", null);
-        assertEquals("ready", TaskGraphCollector.upstreamPhase(dependency, "ready"));
+        assertEquals("ready", Upstream.upstreamPhase(dependency, "ready"));
     }
 
     @Test
     void otherPhasesAreLeftAlone() {
         Map<String, Object> dependency = new HashMap<>();
         dependency.put("type", "test-jar");
-        assertEquals("package", TaskGraphCollector.upstreamPhase(dependency, "package"));
-    }
-
-    @Test
-    void closureFollowsCompileDependenciesAndRuntimeOnesWhereCodeRuns() {
-        Map<String, java.util.List<Object>> dependencies = new HashMap<>();
-        dependencies.put("g:lib", java.util.List.of(dependency("g:core", "runtime", "jar"), dependency("g:testkit", "test", "jar"),
-                dependency("g:model", "compile", "jar")));
-        dependencies.put("g:core", java.util.List.of(dependency("g:base", "compile", "jar"), dependency("g:api", "provided", "jar")));
-        dependencies.put("g:model", java.util.List.of(dependency("g:fixtures", "compile", "test-jar")));
-        assertEquals(java.util.Set.of("g:core", "g:base", "g:model", "g:fixtures"),
-                TaskGraphCollector.closure("g:lib", true, dependencies).keySet());
-        assertEquals(java.util.Set.of("g:model", "g:fixtures"), TaskGraphCollector.closure("g:lib", false, dependencies).keySet());
-        // The member reached as a test-jar needs its project packaged.
-        assertEquals("package", TaskGraphCollector.upstreamPhase(
-                TaskGraphCollector.closure("g:lib", false, dependencies).get("g:fixtures"), "ready"));
+        assertEquals("package", Upstream.upstreamPhase(dependency, "package"));
     }
 
     private static Map<String, Object> dependency(String id, String scope, String type) {

@@ -122,19 +122,24 @@ check(fingerprint(a, modules) === reference, 'cold: classes, resources, jar cont
 // A fresh checkout elsewhere, sharing only the remote cache.
 const b = nxWorkspace(sample, path.join(work, 'b'));
 const restored = nx(b, 'run-many -t verify');
-check(restored.ran.length === 0, `fresh checkout + shared remote cache: all ${restored.total} tasks restored, none ran (${restored.seconds.toFixed(1)}s)`);
+check(restored.ran.length === 0, `fresh checkout + shared remote cache: all ${restored.total} tasks restored, none ran (${restored.seconds.toFixed(1)}s; ran [${restored.ran.join(", ")}])`);
 check(fingerprint(b, modules) === reference, 'fresh checkout: restored outputs identical to raw `mvn verify`');
 
 // Continue the build on restored outputs: Maven needs the replayed state (artifact files, argLine).
-const cont = sh(`${maven} -B -q -pl com.example.samples:app -am -Dmojoio.only=com.example.samples:app org.apache.maven.plugins:maven-surefire-plugin:3.5.2:test@default-test`, b);
-check(fs.statSync(path.join(b, 'app/target/jacoco.exec')).size > 0, 'restored checkout continues with plain Maven: app tests run with the JaCoCo agent (replayed argLine)');
+// On a copy, so that what this run writes does not change what Nx restored in b.
+const c = path.join(work, 'c');
+copyDir(b, c, ['node_modules', '.nx', '.git']);
+fs.rmSync(path.join(c, 'app/target/jacoco.exec'), { force: true });
+sh(`${maven} -B -q -pl com.example.samples:app -am -Dmojoio.only=com.example.samples:app -Dmojoio.from=test test`, c);
+check(fs.existsSync(path.join(c, 'app/target/jacoco.exec')) && fs.statSync(path.join(c, 'app/target/jacoco.exec')).size > 0, 'restored checkout continues with plain Maven: app tests run with the JaCoCo agent (replayed argLine)');
 
-// Change a lib-core test: Maven 4 phase links keep app's compile and test cached.
+// Change a lib-core test: app needs lib-core's classes alone, so its compile and test stay cached.
 const t = path.join(b, 'lib-core/src/test/java/sample/core/GreeterTest.java');
 fs.writeFileSync(t, fs.readFileSync(t, 'utf8').replace('class GreeterTest {',
   'class GreeterTest {\n\n    @Test\n    void greetsTheWorld() {\n        assertEquals("Hello, world!", new Greeter().greet("world"));\n    }\n'));
 const libTest = nx(b, 'run-many -t verify');
-check(libTest.ran.includes('lib-core:test') && !libTest.ran.includes('lib-core:compile') && !libTest.ran.some((x) => x === 'app:compile' || x === 'app:test'),
+// The model's inputs are a project's, not a stage's: lib-core's compile runs again too.
+check(libTest.ran.includes('lib-core:test') && !libTest.ran.some((x) => x === 'app:compile' || x === 'app:test'),
   `lib-core test changed: ran [${libTest.ran.join(', ')}]; app compile/test stayed cached`);
 const raw2 = path.join(work, 'raw2');
 copyDir(b, raw2);
@@ -156,16 +161,10 @@ if (!process.env.E2E_SKIP_PERF) {
     sh(`${maven} -B -q -o verify`, rawBench);
     time('raw mvnd clean verify', () => sh(`${maven} -B -q -o clean verify`, rawBench));
   }
-  // Cold builds by target size: every target is one Maven invocation.
-  let c;
-  for (const g of ['phase', 'stage', 'module']) {
-    // The default is left unset, as in the fresh checkout below: Nx hashes the plugin options.
-    const ws = nxWorkspace(gen, path.join(work, `bench-nx-${g}`), g === 'stage' ? {} : { granularity: g });
-    nx(ws, 'show projects'); // graph export
-    const r = time(`Nx cold, granularity ${g}${g === 'stage' ? ' (default)' : ''}`, () => nx(ws, 'run-many -t verify'));
-    check(fingerprint(ws, benchModules) === fingerprint(rawBench, benchModules), `20 modules, ${g}: Nx outputs identical to raw Maven (${r.ran.length} Maven invocations)`);
-    if (g === 'stage') c = r;
-  }
+  const ws = nxWorkspace(gen, path.join(work, 'bench-nx'));
+  nx(ws, 'show projects'); // the model
+  const c = time('Nx cold', () => nx(ws, 'run-many -t verify'));
+  check(fingerprint(ws, benchModules) === fingerprint(rawBench, benchModules), `20 modules: Nx outputs identical to raw Maven (${c.ran.length} Maven invocations)`);
   const n2 = nxWorkspace(gen, path.join(work, 'bench-nx-2'));
   nx(n2, 'show projects');
   const w = time('Nx fresh checkout, shared cache (all restored)', () => nx(n2, 'run-many -t verify'));

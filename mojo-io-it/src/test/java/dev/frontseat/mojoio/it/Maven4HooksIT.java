@@ -4,11 +4,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.List;
 import dev.frontseat.mojoio.spec.StateChange;
 import dev.frontseat.mojoio.spec.StateFile;
@@ -28,31 +25,14 @@ class Maven4HooksIT {
     }
 
     @Test
-    void nativeBeforeAfterHooksFormOneTaskWithCanonicalNames() throws Exception {
+    void nativeBeforeAfterHooksRunInOneStage() throws Exception {
         MavenBuild build = MavenBuild.checkout("it-hooks", "m4-hooks", "checkout");
         Path pom = build.dir().resolve("pom.xml");
         Files.writeString(pom, Files.readString(pom)
                 .replace("<phase>pre-integration-test</phase>", "<phase>before:integration-test</phase>")
                 .replace("<phase>post-integration-test</phase>", "<phase>after:integration-test</phase>"));
 
-        build.run("verify", "-Dmojoio.graph.output=graph.json");
-        JsonNode executions = new ObjectMapper().readTree(build.dir().resolve("graph.json").toFile())
-                .get("projects").get(0).get("executions");
-        List<String> bracket = new ArrayList<>();
-        for (JsonNode e : executions) {
-            if ("integration-test".equals(e.get("runTogether").asText(null))) {
-                bracket.add(e.get("phase").asText() + "=" + e.get("canonicalPhase").asText());
-            }
-            if (e.get("goal").asText().equals("resources")) {
-                assertEquals("after:resources", e.get("phase").asText());
-                assertEquals("process-resources", e.get("canonicalPhase").asText());
-                assertTrue(e.get("runTogether").isNull(), "a hook alone is not a group");
-            }
-        }
-        assertEquals(List.of("before:integration-test=pre-integration-test", "integration-test=integration-test",
-                "after:integration-test=post-integration-test"), bracket);
-
-        // And a build system honouring runTogether runs the bracket (server in the Maven JVM) in one task.
+        // A build system that runs a stage in one Maven runs the bracket (server in the Maven JVM) in it.
         new ReferenceBuildSystem(build, MavenBuild.emptyDir("m4-hooks", "bs")).build("verify");
         assertTrue(Files.isRegularFile(build.dir().resolve("target/failsafe-reports/TEST-sample.hooks.ServerIT.xml")));
     }

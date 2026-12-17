@@ -2,20 +2,19 @@ package dev.frontseat.mojoio.it;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 /**
- * What a build system gets from mojo-io: a task graph to schedule and hash from, and state files that
- * make restored {@code target/} directories enough to continue a build.
+ * What a build system gets from mojo-io: a model to schedule and hash from, and state files that make
+ * restored {@code target/} directories enough to continue a build.
  */
 class ToolAgnosticIT {
 
@@ -46,8 +45,10 @@ class ToolAgnosticIT {
         // Control: the same restore without state replay cannot continue the build.
         MavenBuild c = MavenBuild.checkout(PROJECT, "restore-target", "c");
         c.copyTargetsFrom(a, "lib-core", "app");
-        MavenBuild.Result control = c.runAllowingFailure("surefire:test",
-                "-Dmojoio.state.enabled=false");
+        for (String module : List.of("lib-core", "app")) {
+            MavenBuild.deleteTree(c.dir().resolve(module + "/target/mojo-io/state"));
+        }
+        MavenBuild.Result control = c.runAllowingFailure("surefire:test");
         assertTrue(control.exitCode() != 0 || !Files.exists(c.dir().resolve("lib-core/target/jacoco.exec")),
                 "without state replay the restored build should lose project state\n" + control.log());
     }
@@ -74,37 +75,64 @@ class ToolAgnosticIT {
         }
     }
 
+    /**
+     * The describe builder writes the model and builds nothing: no plan is calculated, so no mojo runs and
+     * no plugin's descriptor is read, on Maven 3.9 and 4 alike. The control: the same reactor built runs
+     * its mojos.
+     */
     @Test
-    void graphDescribesEveryExecutionWithoutRunningAny() throws Exception {
-        MavenBuild build = MavenBuild.checkout(PROJECT, "graph", "checkout");
-        build.run("verify", "-Dmojoio.graph.output=graph.json");
+    void theModelIsDescribedWithoutAPlanAndNothingIsBuilt() throws Exception {
+        MavenBuild build = MavenBuild.checkout(PROJECT, "describe", "checkout");
+        Path file = build.dir().resolveSibling("model.json");
+        MavenBuild.Result described = build.run("-X", "-b", "mojoio-describe", "-Dmojoio.describe=" + file, "validate");
+        assertFalse(Files.exists(build.dir().resolve("lib-core/target")), "describing must not build");
+        assertFalse(described.log().contains("=== PROJECT BUILD PLAN"), "no build plan is calculated");
+        assertFalse(described.log().contains("[mojo-io] STATE"), described.log());
+        assertTrue(described.log().contains("[mojo-io] DESCRIBED com.example.samples:app"), described.log());
 
-        assertFalse(Files.exists(build.dir().resolve("lib-core/target/classes")), "dry run must not build");
-        JsonNode graph = new ObjectMapper().readTree(build.dir().resolve("graph.json").toFile());
-        assertEquals("mojo-io-task-graph", graph.get("format").asText());
-        assertEquals(1, graph.get("version").asInt());
-
-        JsonNode app = project(graph, "com.example.samples:app");
+        JsonNode model = ModelFile.read(file);
+        assertEquals("mojo-io-model", model.get("format").asText());
+        assertEquals(1, model.get("version").asInt());
+        assertEquals(List.of("com.example.samples:basic-multimodule", "com.example.samples:lib-core",
+                "com.example.samples:app"), ModelFile.texts(idsOf(model)), "Maven's reactor order");
+        JsonNode app = ModelFile.project(model, "com.example.samples:app");
         assertEquals("app", app.get("path").asText());
-        assertTrue(texts(app.get("dependsOn")).contains("com.example.samples:lib-core"));
-        assertTrue(texts(app.get("poms")).contains("{workspaceRoot}/pom.xml"));
+        assertEquals("jar", app.get("packaging").asText());
+        assertEquals(List.of("app/pom.xml", "pom.xml"), ModelFile.texts(app.get("poms")));
+        assertEquals("app/target", app.get("buildDirectory").asText());
+        assertEquals("app/target/app-1.0.0-SNAPSHOT.jar", app.get("artifact").get("path").asText());
+        assertEquals("jar", app.get("artifact").get("extension").asText());
+        JsonNode lib = ModelFile.upstream(app, "lib-core");
+        assertEquals("dependency", lib.get("as").asText(), lib.toString());
+        assertEquals("process-classes", lib.get("needs").asText(), lib.toString());
+        assertTrue(ModelFile.texts(app.get("inputs")).containsAll(List.of("app/**", "!app/target/**", "pom.xml")),
+                app.get("inputs").toString());
+        boolean compile = false;
+        for (JsonNode e : app.get("executions")) {
+            compile |= e.get("plugin").asText().equals("org.apache.maven.plugins:maven-compiler-plugin")
+                    && e.get("goal").asText().equals("compile") && e.get("phase").asText().equals("compile");
+        }
+        assertTrue(compile, app.get("executions").toString());
+        // Where the POM writes no phase, an external plugin's descriptor says it, as Maven would plan it.
+        Map<String, String> placed = new java.util.HashMap<>();
+        for (JsonNode e : app.get("executions")) {
+            placed.put(e.get("plugin").asText() + ":" + e.get("goal").asText(),
+                    e.get("phase").isNull() ? null : e.get("phase").asText());
+        }
+        assertEquals("initialize", placed.get("org.jacoco:jacoco-maven-plugin:prepare-agent"), placed.toString());
+        assertEquals("package", placed.get("org.apache.maven.plugins:maven-source-plugin:jar-no-fork"),
+                placed.toString());
+        assertFalse(app.has("resolved"), "nothing is resolved unless asked");
 
-        JsonNode compile = execution(app, "compile");
-        assertTrue(compile.get("cacheable").asBoolean());
-        assertEquals("built-in", compile.get("declaredBy").asText());
-        JsonNode sources = compile.get("inputs").get(0);
-        assertEquals("files", sources.get("kind").asText());
-        assertEquals("{projectRoot}/src/main/java", sources.get("paths").get(0).asText());
-        assertEquals("compile", compile.get("inputs").get(1).get("scope").asText());
-        assertEquals("{projectRoot}/target/classes", compile.get("outputs").get(0).get("path").asText());
-        assertEquals("{projectRoot}/target/mojo-io/state/maven-compiler-plugin-compile-default-compile.state",
-                compile.get("stateFile").asText());
+        MavenBuild.Result built = build.run("-X", "process-classes");
+        assertTrue(built.log().contains("=== PROJECT BUILD PLAN"), "the control calculates its plan");
+        assertTrue(Files.isDirectory(build.dir().resolve("lib-core/target/classes")));
+    }
 
-        JsonNode jar = execution(app, "jar");
-        assertTrue(jar.get("cacheable").asBoolean());
-        assertEquals("{projectRoot}/target/app-1.0.0-SNAPSHOT.jar", jar.get("outputs").get(0).get("path").asText());
-        assertEquals(build.dir().toAbsolutePath().normalize().toString(), graph.get("workspaceRoot").asText());
-        assertNotEquals("", graph.get("maven").asText());
+    private static JsonNode idsOf(JsonNode model) {
+        com.fasterxml.jackson.databind.node.ArrayNode ids = new ObjectMapper().createArrayNode();
+        model.get("projects").forEach(p -> ids.add(p.get("id").asText()));
+        return ids;
     }
 
     /**
@@ -136,67 +164,4 @@ class ToolAgnosticIT {
         assertTrue(Files.isRegularFile(build.dir().resolve("app/target/classes/sample/app/App.class")));
     }
 
-    /** Declarations in the project's .mvn/plugin-io override the built-in ones. */
-    @Test
-    void projectDeclarationsOverrideBuiltins() throws Exception {
-        MavenBuild build = MavenBuild.checkout(PROJECT, "override", "checkout");
-        Path dir = Files.createDirectories(build.dir().resolve(".mvn/plugin-io"));
-        Files.writeString(dir.resolve("surefire.xml"), """
-                <plugin-io xmlns="urn:mojo-io:plugin-io:1.0">
-                  <plugin groupId="org.apache.maven.plugins" artifactId="maven-surefire-plugin">
-                    <mojo goal="test" cacheable="false" reason="integration tests hit a live service"/>
-                  </plugin>
-                </plugin-io>
-                """);
-        JsonNode app = project(TaskGraph.export(build, "test"), "com.example.samples:app");
-        JsonNode test = execution(app, "test");
-        assertFalse(test.get("cacheable").asBoolean(), test.toString());
-        assertEquals("integration tests hit a live service", test.get("reason").asText());
-        assertTrue(test.get("fingerprint").isNull());
-        assertTrue(execution(app, "compile").get("cacheable").asBoolean());
-    }
-
-    /**
-     * A build system restores outputs byte for byte, so the project version is part of the fingerprint
-     * wherever it reaches the configuration or a value input: the jar's name, a filtered resource.
-     */
-    @Test
-    void aVersionBumpChangesTheFingerprintsThatSeeTheVersion() throws Exception {
-        MavenBuild build = MavenBuild.checkout(PROJECT, "version-bump", "checkout");
-        JsonNode before = project(TaskGraph.export(build, "package"), "com.example.samples:lib-core");
-        for (String module : List.of("", "lib-core/", "app/")) {
-            Path pom = build.dir().resolve(module + "pom.xml");
-            Files.writeString(pom, Files.readString(pom).replace("1.0.0-SNAPSHOT", "1.1.0-SNAPSHOT"));
-        }
-        JsonNode after = project(TaskGraph.export(build, "package"), "com.example.samples:lib-core");
-        for (String goal : List.of("jar", "resources")) {
-            assertNotEquals(execution(before, goal).get("fingerprint"), execution(after, goal).get("fingerprint"), goal);
-        }
-        assertEquals(execution(before, "compile").get("fingerprint"), execution(after, "compile").get("fingerprint"),
-                "the compiler does not see the version");
-    }
-
-    private static JsonNode project(JsonNode graph, String id) {
-        for (JsonNode p : graph.get("projects")) {
-            if (p.get("id").asText().equals(id)) {
-                return p;
-            }
-        }
-        throw new AssertionError("no project " + id);
-    }
-
-    private static JsonNode execution(JsonNode project, String goal) {
-        for (JsonNode e : project.get("executions")) {
-            if (e.get("goal").asText().equals(goal)) {
-                return e;
-            }
-        }
-        throw new AssertionError("no execution " + goal);
-    }
-
-    private static List<String> texts(JsonNode array) {
-        List<String> out = new ArrayList<>();
-        array.forEach(n -> out.add(n.asText()));
-        return out;
-    }
 }

@@ -29,11 +29,11 @@ import org.slf4j.LoggerFactory;
  * and wraps every mojo execution:
  *
  * <ol>
- *   <li>graph export ({@code mojoio.graph.output}): describe the executions, run none;</li>
  *   <li>a project {@code mojoio.only} does not select: run nothing;</li>
- *   <li>otherwise replay the recorded state of what does not run in this build (upstream projects, and
- *       the project's own executions outside the plan), as far as the plan needs it, then run each
- *       execution and record what it changed in the project.</li>
+ *   <li>otherwise leave out what {@code mojoio.from} and {@code mojoio.omit} leave out, replay the recorded
+ *       state of what does not run in this build (upstream projects, and the project's own executions
+ *       outside what runs), as far as what runs needs it, then run each execution and record what it
+ *       changed in the project.</li>
  * </ol>
  */
 @Named
@@ -44,7 +44,6 @@ public class MojoIoExecutionStrategy implements MojosExecutionStrategy {
     private static final Logger LOG = LoggerFactory.getLogger(MojoIoExecutionStrategy.class);
     private static final String PREFIX = "[mojo-io] ";
 
-    private final TaskGraphCollector graph;
     private final MavenProjectHelper projectHelper;
     /**
      * What replay applied, per build session, project id and execution identity (see
@@ -64,8 +63,7 @@ public class MojoIoExecutionStrategy implements MojosExecutionStrategy {
     private final Map<MavenSession, LifecycleModel> lifecycles = Collections.synchronizedMap(new WeakHashMap<>());
 
     @Inject
-    public MojoIoExecutionStrategy(TaskGraphCollector graph, MavenProjectHelper projectHelper) {
-        this.graph = graph;
+    public MojoIoExecutionStrategy(MavenProjectHelper projectHelper) {
         this.projectHelper = projectHelper;
     }
 
@@ -74,18 +72,7 @@ public class MojoIoExecutionStrategy implements MojosExecutionStrategy {
             throws LifecycleExecutionException {
         MojoIoConfig config = MojoIoConfig.from(session);
         MavenProject project = session.getCurrentProject();
-        if (!config.enabled()) {
-            // Disabled, an execution still says whether it ran a test, for a build told an idle code.
-            for (MojoExecution m : executions) {
-                run(m, session, project, runner);
-            }
-            return;
-        }
         started.computeIfAbsent(session, k -> ConcurrentHashMap.newKeySet()).add(id(project));
-        if (config.graphOutput() != null) {
-            graph.add(session, project, executions); // dry run: describe, run nothing
-            return;
-        }
         if (!config.runs(project)) {
             // Only here so others can resolve it: it runs nothing. Its recorded state is replayed when a
             // selected project starts.
@@ -93,20 +80,42 @@ public class MojoIoExecutionStrategy implements MojosExecutionStrategy {
                     executions.size());
             return;
         }
-        if (!config.state()) {
-            for (MojoExecution m : executions) {
-                run(m, session, project, runner);
+        List<MojoExecution> plan = new ArrayList<>();
+        Set<String> omitted = new java.util.HashSet<>();
+        for (MojoExecution m : executions) {
+            if (config.omits(m.getGroupId(), m.getArtifactId(), m.getGoal())) {
+                omitted.add(StateFiles.identity(StateFiles.executionId(m)));
+                LOG.info(PREFIX + "OMIT  {}:{}@{} left out by mojoio.omit", m.getArtifactId(), m.getGoal(),
+                        m.getExecutionId());
+            } else if (before(m, config.from())) {
+                LOG.info(PREFIX + "FROM  {}:{}@{} bound before {}: replayed", m.getArtifactId(), m.getGoal(),
+                        m.getExecutionId(), config.from());
+            } else {
+                plan.add(m);
             }
-            return;
         }
         PathNormalizer normalizer = normalizer(session, project);
         if (!config.only().isEmpty()) {
+            // Maven resolves the dependencies of every execution it was given, those left out among them
+            // (MojoExecutor's DependencyContext): what upstream may be replayed is what they all need.
             replayUpstream(session, project, executions, config);
         }
-        replayOwn(session, project, executions, normalizer);
-        for (MojoExecution m : executions) {
+        replayOwn(session, project, executions, plan, omitted, normalizer);
+        for (MojoExecution m : plan) {
             executeOne(m, session, project, runner, normalizer);
         }
+    }
+
+    /**
+     * Whether {@code m} is bound to a phase of the default lifecycle before {@code from}, by Maven 3's
+     * names or Maven 4's; an execution of no phase, or of none of that lifecycle, is never before it.
+     */
+    static boolean before(MojoExecution m, String from) {
+        if (from == null || m.getLifecyclePhase() == null) {
+            return false;
+        }
+        int at = Model.index(m.getLifecyclePhase());
+        return at >= 0 && at < Model.index(from);
     }
 
     /** Whether Maven got as far as running {@code project}'s executions in this build. */
@@ -120,14 +129,6 @@ public class MojoIoExecutionStrategy implements MojosExecutionStrategy {
         return started.containsKey(session);
     }
 
-    /** Runs one execution, and records whether it ran a test ({@link TestRuns}). */
-    private static void run(MojoExecution m, MavenSession session, MavenProject project, MojoExecutionRunner runner)
-            throws LifecycleExecutionException {
-        TestRuns.Before before = TestRuns.before(session, project, m);
-        runner.run(m);
-        TestRuns.after(session, m, before);
-    }
-
     /** Runs one execution and records what it changed in the project. */
     private void executeOne(MojoExecution m, MavenSession session, MavenProject project, MojoExecutionRunner runner,
                             PathNormalizer normalizer) throws LifecycleExecutionException {
@@ -136,7 +137,7 @@ public class MojoIoExecutionStrategy implements MojosExecutionStrategy {
         // change would be attributed to this mojo, so they are only tracked in sequential builds.
         boolean trackSystemProperties = !session.isParallel();
         ProjectState before = ProjectState.capture(project, trackSystemProperties);
-        run(m, session, project, runner);
+        runner.run(m);
         List<StateChange> state = List.of();
         String incomplete = null;
         try {
@@ -149,13 +150,14 @@ public class MojoIoExecutionStrategy implements MojosExecutionStrategy {
     }
 
     /**
-     * Replays {@code project}'s recorded state of the executions that are not in {@code plan} and have
-     * neither run nor been replayed in this build, through the last phase of the plan. Maven 3 calls the
+     * Replays {@code project}'s recorded state of the executions that are not in {@code plan}, are not
+     * {@code omitted}, and have neither run nor been replayed in this build, through the last phase of the
+     * executions Maven gave ({@code given}), those left out of the plan among them. Maven 3 calls the
      * strategy once per project; Maven 4's concurrent builder once per lifecycle step, with partial plans,
      * so later calls replay what the later steps need.
      */
-    private void replayOwn(MavenSession session, MavenProject project, List<MojoExecution> plan,
-                           PathNormalizer normalizer) {
+    private void replayOwn(MavenSession session, MavenProject project, List<MojoExecution> given,
+                           List<MojoExecution> plan, Set<String> omitted, PathNormalizer normalizer) {
         Map<String, List<StateChange>> applied = applied(session, project);
         Set<String> ran = executed(session, project);
         // State of phases after the last one in the plan is not this invocation's business. In a shared
@@ -163,8 +165,8 @@ public class MojoIoExecutionStrategy implements MojosExecutionStrategy {
         // attachments, replayed into a compile task).
         LifecycleModel model = lifecycle(session);
         int last = -1;
-        boolean known = !plan.isEmpty();
-        for (MojoExecution m : plan) {
+        boolean known = !given.isEmpty();
+        for (MojoExecution m : given) {
             int index = LifecycleModel.EXECUTION_ORDER.indexOf(String.valueOf(StateFiles.phaseOf(m, project, model)));
             known &= index >= 0;
             last = Math.max(last, index);
@@ -172,7 +174,7 @@ public class MojoIoExecutionStrategy implements MojosExecutionStrategy {
         int through = known ? last : Integer.MAX_VALUE;
         applied.putAll(StateFiles.replayPending(project, plan, normalizer, projectHelper, state -> {
             String identity = StateFiles.identity(state.execution());
-            return !applied.containsKey(identity) && !ran.contains(identity)
+            return !applied.containsKey(identity) && !ran.contains(identity) && !omitted.contains(identity)
                     && (state.phase() == null || LifecycleModel.EXECUTION_ORDER.indexOf(state.phase()) <= through);
         }));
     }

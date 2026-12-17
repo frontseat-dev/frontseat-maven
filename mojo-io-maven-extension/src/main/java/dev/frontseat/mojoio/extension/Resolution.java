@@ -51,7 +51,7 @@ import org.eclipse.aether.version.VersionConstraint;
 /**
  * Resolves every artifact a project's build reads ({@code mojoio.resolve}), so that one run where the
  * network is reached leaves in the local repository all that an offline build of the project then reads,
- * and lists each in the graph: its coordinate, what it is for, the repository it came from and its sha256.
+ * and lists each in the model: its coordinate, what it is for, the repository it came from and its sha256.
  *
  * <p>What a build reads is more than its dependencies and its plugins: surefire and failsafe resolve the
  * provider that runs the tests only when tests run, and the compiler resolves its annotation processor
@@ -147,7 +147,7 @@ public class Resolution {
 
         private void visit(DependencyNode node, String what, String via) {
             Artifact artifact = node.getArtifact();
-            if (artifact == null || reactor.contains(ga(artifact))) {
+            if (artifact == null || reactor.contains(gav(artifact))) {
                 return;
             }
             VersionConstraint constraint = node.getVersionConstraint();
@@ -183,11 +183,18 @@ public class Resolution {
     }
 
     /**
-     * Resolves what {@code project}'s build reads and lists it, refusing what floats. {@code evaluate}
-     * evaluates an expression of a mojo's configuration, as the mojo would see it.
+     * Resolves what {@code project}'s build reads and lists it, refusing what floats: its own dependencies,
+     * of every scope, and, where {@code build}, what its {@code executions} read besides ({@link ModelExecutions}),
+     * and the dependencies it adds to a plugin the reactor builds. {@code evaluate} evaluates an expression
+     * of a mojo's configuration, as the mojo would see it.
+     */
+    /**
+     * {@code reactor} holds each project of the reactor as {@code groupId:artifactId:version}: another
+     * version of one is from outside, as Maven's ProjectSorter draws no edge to it.
      */
     public List<Object> resolve(MavenSession session, MavenProject project, List<MojoExecution> executions,
-                                Set<String> reactor, Map<MojoExecution, Function<String, Object>> evaluate) {
+                                Set<String> reactor, Map<MojoExecution, Function<String, Object>> evaluate,
+                                boolean build) {
         RepositorySystemSession repo = session.getRepositorySession();
         String id = project.getGroupId() + ":" + project.getArtifactId();
         Found found = new Found(repo, reactor, id);
@@ -198,7 +205,7 @@ public class Resolution {
         // The project's dependencies, every scope: what its classpaths are made of.
         DefaultDependencyResolutionRequest request = new DefaultDependencyResolutionRequest(project, repo);
         request.setResolutionFilter((node, parents) -> node.getArtifact() == null
-                || !reactor.contains(ga(node.getArtifact())));
+                || !reactor.contains(gav(node.getArtifact())));
         DependencyResolutionResult result;
         DependencyResolutionException failed = null;
         try {
@@ -212,6 +219,29 @@ public class Resolution {
         }
         if (failed != null) {
             throw new IllegalStateException(failed.getMessage(), failed);
+        }
+        if (!build) {
+            return new ArrayList<>(found.entries.values());
+        }
+
+        // What the project adds to a plugin the reactor builds: Maven puts it in the plugin's realm, beside
+        // the plugin's own dependencies, which are its project's and fetched as that project's.
+        for (Plugin plugin : project.getBuildPlugins()) {
+            String ga = plugin.getGroupId() + ":" + plugin.getArtifactId();
+            if (!reactor.contains(ga + ":" + plugin.getVersion())) {
+                continue;
+            }
+            for (Dependency d : plugin.getDependencies()) {
+                String dga = d.getGroupId() + ":" + d.getArtifactId();
+                if (reactor.contains(dga + ":" + d.getVersion())) {
+                    continue;
+                }
+                named(dga, d.getVersion(), reactor, "a dependency of the plugin " + ga + " in " + id);
+                Artifact artifact = new DefaultArtifact(d.getGroupId(), d.getArtifactId(),
+                        d.getClassifier() == null ? "" : d.getClassifier(), d.getType() == null ? "jar" : d.getType(),
+                        d.getVersion());
+                found.walk(transitive(repo, artifact, project.getRemotePluginRepositories()), true, "plugin", ga);
+            }
         }
 
         // Each mojo's plugin, with its dependencies, as its realm is made.
@@ -237,8 +267,15 @@ public class Resolution {
                 for (Artifact processor : processors(m, project, evaluator)) {
                     named(processor.getGroupId() + ":" + processor.getArtifactId(), processor.getVersion(), reactor,
                             "an annotation processor of " + id);
-                    List<RemoteRepository> from = new ArrayList<>(project.getRemoteProjectRepositories());
-                    from.addAll(project.getRemotePluginRepositories());
+                    // Each repository once: Maven 4's resolver refuses a list that names one twice.
+                    Map<String, RemoteRepository> unique = new LinkedHashMap<>();
+                    for (RemoteRepository r : project.getRemoteProjectRepositories()) {
+                        unique.putIfAbsent(r.getId() + " " + r.getUrl(), r);
+                    }
+                    for (RemoteRepository r : project.getRemotePluginRepositories()) {
+                        unique.putIfAbsent(r.getId() + " " + r.getUrl(), r);
+                    }
+                    List<RemoteRepository> from = new ArrayList<>(unique.values());
                     found.walk(transitive(repo, processor, from), true, "annotation-processor",
                             m.getGroupId() + ":" + m.getArtifactId());
                 }
@@ -266,7 +303,9 @@ public class Resolution {
             for (MavenProject p : session.getProjects()) {
                 reactor.add(p.getArtifact());
             }
-            java.util.Collection<String> test = DependencyResolution.TEST_SCOPES;
+            java.util.Collection<String> test = List.of(org.apache.maven.artifact.Artifact.SCOPE_COMPILE,
+                    org.apache.maven.artifact.Artifact.SCOPE_SYSTEM, org.apache.maven.artifact.Artifact.SCOPE_PROVIDED,
+                    org.apache.maven.artifact.Artifact.SCOPE_RUNTIME, org.apache.maven.artifact.Artifact.SCOPE_TEST);
             lifecycle.resolveProjectDependencies(project, test, test, session, false, reactor);
             project.setArtifactFilter(new org.apache.maven.artifact.resolver.filter.CumulativeScopeArtifactFilter(test));
             buildPlugins.getPluginRealm(session, m.getMojoDescriptor().getPluginDescriptor());
@@ -401,7 +440,7 @@ public class Resolution {
 
     /** A version the project names, refused where it floats. */
     static void named(String ga, String version, Set<String> reactor, String what) {
-        if (version == null || reactor.contains(ga)) {
+        if (version == null || reactor.contains(ga + ":" + version.trim())) {
             return;
         }
         String v = version.trim();
@@ -677,6 +716,11 @@ public class Resolution {
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    /** {@code groupId:artifactId:version}, the base version a SNAPSHOT is built at: how the reactor is keyed. */
+    static String gav(Artifact a) {
+        return ga(a) + ":" + a.getBaseVersion();
     }
 
     static String ga(Artifact a) {
