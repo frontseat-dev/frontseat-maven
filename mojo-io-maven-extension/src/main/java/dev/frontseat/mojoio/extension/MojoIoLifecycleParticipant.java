@@ -22,10 +22,10 @@ import org.eclipse.aether.DefaultRepositoryCache;
 import org.eclipse.aether.DefaultRepositorySystemSession;
 
 /**
- * At the start of the session: hands Maven what {@code mojoio.artifacts} names ({@link HandedArtifacts}), and
- * decides where a release's versions are mapped ({@link VersionMapping}).
- * Once the projects are read: refuses what a release or a fetch cannot hold. At the end: makes what a
- * fetch left the same each time ({@link FetchedRepository}), checks that a build restricted with
+ * At the start of the session: decides where a release's versions are mapped ({@link VersionMapping}).
+ * Once the projects are read: refuses what a release or a fetch cannot hold, and replays the plugins the
+ * reactor builds that a task uses, before Maven plans it. At the end: makes what a fetch left the same
+ * each time ({@link FetchedRepository}), checks that a build restricted with
  * {@code mojoio.only} really built the projects it names, and says where Maven made a main artifact that
  * a tool expected elsewhere ({@code mojoio.artifact.expect}).
  */
@@ -38,7 +38,6 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
     static final String NOT_BUILT_MESSAGE = "[mojo-io] NOT BUILT";
 
     private final MojoIoExecutionStrategy strategy;
-    private final HandedArtifacts handed;
     private final PluginPrefixResolver prefixes;
     private final MojoDescriptorCreator mojos;
     private final RuntimeInformation runtime;
@@ -108,14 +107,13 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
     }
 
     @Inject
-    public MojoIoLifecycleParticipant(MojoIoExecutionStrategy strategy, HandedArtifacts handed,
+    public MojoIoLifecycleParticipant(MojoIoExecutionStrategy strategy,
                                       PluginPrefixResolver prefixes, MojoDescriptorCreator mojos,
                                       RuntimeInformation runtime, TestReport testReport, FetchSession fetch,
                                       ProjectBuilder projectBuilder,
                                       javax.inject.Provider<org.apache.maven.model.interpolation.ModelInterpolator> interpolator) {
         this.projectBuilder = projectBuilder;
         this.interpolator = interpolator;
-        this.handed = handed;
         this.fetch = fetch;
         this.testReport = testReport;
         this.prefixes = prefixes;
@@ -125,9 +123,8 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
     }
 
     /**
-     * What {@code mojoio.artifacts} names is handed to Maven before any project is read. Resolving for a
-     * fetch: p2's mirrors are not used ({@link TychoFetch#mirrorsOff}), before Tycho asks any p2 repository,
-     * so that what is fetched comes from the repository named and nowhere else.
+     * Resolving for a fetch: p2's mirrors are not used ({@link TychoFetch#mirrorsOff}), before Tycho asks
+     * any p2 repository, so that what is fetched comes from the repository named and nowhere else.
      */
     @Override
     public void afterSessionStart(MavenSession session) throws MavenExecutionException {
@@ -135,7 +132,6 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
         VersionMapping.clear();
         try {
             config = MojoIoConfig.from(session);
-            handed.use(config.artifacts());
             if (config.maps() && System.getProperty("mvnd.id") != null
                     && !"true".equals(session.getUserProperties().getProperty("mvnd.noModelCache",
                     System.getProperty("mvnd.noModelCache")))) {
@@ -350,7 +346,8 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
     /**
      * A release's versions: a POM read without its places, and a project released at a version that is no
      * SNAPSHOT that names one, are refused by name; each mapped POM is written and made its project's file
-     * ({@link VersionMapping#projectsRead}). Resolving for a fetch: a repository the fetch does not name for
+     * ({@link VersionMapping#projectsRead}). A task ({@code mojoio.only}): the plugins the reactor builds
+     * that it uses are replayed before Maven plans it. Resolving for a fetch: a repository the fetch does not name for
      * itself, a plugin with no version, and a project Tycho builds that a fetch cannot ask Tycho for, are
      * refused before anything is resolved.
      */
@@ -384,6 +381,9 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
         } catch (Resolution.Refused e) {
             throw new MavenExecutionException(e.getMessage(),
                     session.getTopLevelProject() == null ? null : session.getTopLevelProject().getFile());
+        }
+        if (!config.describes() && !config.only().isEmpty()) {
+            strategy.replayReactorPlugins(session, config);
         }
         if (config.resolve() == MojoIoConfig.Resolve.NONE) {
             return;
@@ -422,7 +422,6 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
     public void afterSessionEnd(MavenSession session) throws MavenExecutionException {
         VersionMapping.clear();
         StateFiles.reset();
-        handed.clear();
         MojoIoConfig config = MojoIoConfig.from(session);
         boolean failed = session.getResult() != null && session.getResult().hasExceptions();
         fetch.finish(session.getResult(), !failed);

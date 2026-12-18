@@ -9,6 +9,7 @@
   <modules>
     <module>plugin</module>
     <module>consumer</module>
+    <module>app</module>
   </modules>
   <properties>
     <maven.compiler.release>17</maven.compiler.release>

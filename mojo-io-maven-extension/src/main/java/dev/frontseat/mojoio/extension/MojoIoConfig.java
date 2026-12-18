@@ -39,10 +39,6 @@ import org.apache.maven.project.MavenProject;
  *       replayed, as an earlier run of the project left it.</li>
  *   <li>{@code mojoio.omit} (default unset): comma-separated {@code groupId:artifactId:goal}; executions of
  *       those goals are not run (a build that runs no test leaves out the goals that run them).</li>
- *   <li>{@code mojoio.artifacts} (default unset): comma-separated
- *       {@code groupId:artifactId:version[:extension[:classifier]]=path}: built reactor artifacts by path,
- *       which Maven is answered with ({@link HandedArtifacts}) where its reactor has none, as for a plugin the
- *       reactor builds and an earlier run packaged. Each path must exist.</li>
  *   <li>{@code mojoio.artifact.expect} (default unset): where a tool expects the main artifact of the one
  *       project whose mojos run; once the build has passed, mojo-io says by name where Maven made it
  *       elsewhere, and fails nothing.</li>
@@ -78,7 +74,7 @@ import org.apache.maven.project.MavenProject;
  * </ul>
  */
 public record MojoIoConfig(List<Path> describe, Resolve resolve, Set<String> only, String from, Set<String> omit,
-                           Map<String, Path> artifacts, Path artifactExpect, String releaseVersion,
+                           Path artifactExpect, String releaseVersion,
                            Set<String> releaseUnserved, Path releaseArtifact, Path releasePom,
                            Map<Path, String> versions, Map<Path, String> released, Map<String, String> versionsOf,
                            List<Path> reactors) {
@@ -132,7 +128,6 @@ public record MojoIoConfig(List<Path> describe, Resolve resolve, Set<String> onl
                 new TreeSet<>(list(get(user, system, "mojoio.only", ""))),
                 get(user, system, "mojoio.from", null),
                 new TreeSet<>(list(get(user, system, "mojoio.omit", ""))),
-                artifacts(base, get(user, system, "mojoio.artifacts", "")),
                 path(base, get(user, system, "mojoio.artifact.expect", null)),
                 get(user, system, "mojoio.release.version", null),
                 new TreeSet<>(list(get(user, system, "mojoio.release.unserved", ""))),
@@ -198,28 +193,6 @@ public record MojoIoConfig(List<Path> describe, Resolve resolve, Set<String> onl
             case "build" -> Resolve.BUILD;
             default -> throw new Resolution.Refused("unknown-option", "mojoio.resolve is dependencies or build.");
         };
-    }
-
-    /**
-     * {@code coordinate=path}, comma-separated, keyed by the coordinate as {@link HandedArtifacts} matches it:
-     * the extension {@code jar} and the classifier empty where none is written.
-     */
-    static Map<String, Path> artifacts(Path base, String list) {
-        Map<String, Path> out = new LinkedHashMap<>();
-        for (String entry : list(list)) {
-            int at = entry.indexOf('=');
-            String[] parts = at < 0 ? new String[0] : entry.substring(0, at).split(":", -1);
-            if (parts.length < 3 || parts.length > 5 || Arrays.stream(parts).anyMatch(String::isBlank)
-                    || at == entry.length() - 1) {
-                throw new Resolution.Refused("unknown-option", "mojoio.artifacts names an artifact by what is no "
-                        + "groupId:artifactId:version[:extension[:classifier]]=path.");
-            }
-            String extension = parts.length > 3 ? parts[3] : "jar";
-            String classifier = parts.length > 4 ? parts[4] : "";
-            out.put(HandedArtifacts.key(parts[0], parts[1], extension, classifier, parts[2]),
-                    base.resolve(entry.substring(at + 1).trim()).toAbsolutePath().normalize());
-        }
-        return out;
     }
 
     private static List<String> list(String value) {
