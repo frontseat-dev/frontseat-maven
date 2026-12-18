@@ -22,9 +22,11 @@ injected.
   passes it every project's list of mojo executions plus a `MojoExecutionRunner` that runs one of
   them. We register `MojoIoExecutionStrategy` with `@Priority(10)`, so it wins over
   `DefaultMojosExecutionStrategy`. `maven-build-cache-extension` uses the same mechanism.
-- **Handing built artifacts**: `HandedArtifacts` is the `ide` workspace reader, which Maven chains
-  after its reactor's own. It answers with the files `mojoio.artifacts` names, so a plugin the reactor
-  builds and uses is loaded from the jar an earlier invocation packaged.
+- **Plugins the reactor builds**: Maven 3 plans a project from its plugins' descriptors before the
+  execution strategy is called for it, for every project of the build. So once the projects are read
+  (`afterProjectsRead`), a task replays the packaged state of the reactor plugins they use, and Maven
+  finds each plugin's jar in its
+  reactor, as it finds any packaged project there.
 
 ## Per invocation
 

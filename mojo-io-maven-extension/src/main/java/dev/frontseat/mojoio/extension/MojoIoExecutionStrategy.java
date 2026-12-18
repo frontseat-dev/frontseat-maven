@@ -75,7 +75,7 @@ public class MojoIoExecutionStrategy implements MojosExecutionStrategy {
         started.computeIfAbsent(session, k -> ConcurrentHashMap.newKeySet()).add(id(project));
         if (!config.runs(project)) {
             // Only here so others can resolve it: it runs nothing. Its recorded state is replayed when a
-            // selected project starts.
+            // selected project starts (a reactor plugin's, before Maven plans).
             LOG.info(PREFIX + "ONLY  {} not selected by mojoio.only: {} execution(s) not run", project.getArtifactId(),
                     executions.size());
             return;
@@ -198,12 +198,29 @@ public class MojoIoExecutionStrategy implements MojosExecutionStrategy {
             if (limit == null && dependencies.contains(id)) {
                 continue; // a dependency nothing in the plan needs
             }
-            Set<String> through = limit == null ? null : model.doneBy(limit);
-            Map<String, List<StateChange>> applied = applied(session, upstream);
-            applied.putAll(StateFiles.replayPending(upstream, List.of(), normalizer(session, upstream), projectHelper,
-                    state -> !applied.containsKey(StateFiles.identity(state.execution()))
-                            && (through == null || state.phase() == null || through.contains(state.phase()))));
+            replay(session, upstream, limit == null ? null : model.doneBy(limit));
         }
+    }
+
+    /**
+     * {@code mojoio.only}: replays, through package, the plugins built in this reactor that the projects of
+     * the build use, with what they need (see UpstreamState#reactorPlugins). Called before Maven plans: Maven
+     * 3 plans every project from its plugins' descriptors before this strategy is called for it, and finds a
+     * reactor plugin's jar only by the artifact file replay sets.
+     */
+    synchronized void replayReactorPlugins(MavenSession session, MojoIoConfig config) {
+        Set<String> through = lifecycle(session).doneBy("package");
+        for (MavenProject plugin : UpstreamState.reactorPlugins(session, config)) {
+            replay(session, plugin, through);
+        }
+    }
+
+    /** Replays the state {@code project} recorded in the phases {@code through} (all, if null), once per build. */
+    private void replay(MavenSession session, MavenProject project, Set<String> through) {
+        Map<String, List<StateChange>> applied = applied(session, project);
+        applied.putAll(StateFiles.replayPending(project, List.of(), normalizer(session, project), projectHelper,
+                state -> !applied.containsKey(StateFiles.identity(state.execution()))
+                        && (through == null || state.phase() == null || through.contains(state.phase()))));
     }
 
     /**

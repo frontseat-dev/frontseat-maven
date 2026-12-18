@@ -14,7 +14,7 @@ the next one. mojo-io knows about no build system; tool integrations live outsid
 | Layer | What | Knows about tools? |
 |---|---|---|
 | **Specs** (`mojo-io-spec`) | Versioned, documented formats, JDK-only with no Maven dependency: the [model](docs/model.md) of a reactor, and the [project-state file](docs/state-format.md) that records what each execution changed in the in-memory project. | No |
-| **Maven extension** (`mojo-io-maven-extension`) | An ordinary core extension (`.mvn/extensions.xml` or `-Dmaven.ext.class.path`) for Maven 3.9 and 4: **describing** (`-b mojoio-describe`), **state record/replay**, and **handing built artifacts** to Maven by path. | No |
+| **Maven extension** (`mojo-io-maven-extension`) | An ordinary core extension (`.mvn/extensions.xml` or `-Dmaven.ext.class.path`) for Maven 3.9 and 4: **describing** (`-b mojoio-describe`) and **state record/replay**. | No |
 | **Adapters** (outside this repo's core) | [Nx](adapters/nx/README.md). Each translates the neutral formats for one tool. | Yes, one tool each |
 
 You don't need a Maven fork or a core patch, and you don't have to change your POMs.
@@ -93,7 +93,6 @@ Read from `-D` user properties first, then system properties.
 | `mojoio.only` | unset | Comma-separated project ids (`groupId:artifactId` or `artifactId`). Other projects in the reactor replay their state but run no mojos, so `-pl app -am -Dmojoio.only=app` builds only `app` against its upstream projects' outputs ([rules](docs/state-format.md#replay-rules)). |
 | `mojoio.from` | unset | A phase of the default lifecycle. Of the projects `mojoio.only` selects, executions bound before it are not run: their recorded state is replayed, as an earlier run of the project left it. |
 | `mojoio.omit` | unset | Comma-separated `groupId:artifactId:goal`; executions of those goals are not run (a build that runs no test leaves out the goals that run them). |
-| `mojoio.artifacts` | unset | Comma-separated `groupId:artifactId:version[:extension[:classifier]]=path`: built reactor artifacts by path, which Maven is answered with where its reactor has none, as for a plugin the reactor builds and an earlier run packaged. Each path must exist. |
 | `mojoio.artifact.expect` | unset | Where a tool expects the main artifact of the one project whose mojos run; once the build has passed, mojo-io says by name where Maven made it elsewhere, and fails nothing. |
 | `mojoio.testReport` | unset | Where the run's test report is written (see [Test reports](#test-reports)). |
 | `mojoio.release.version` | unset | The version a release builds at. A project whose mojos run (`mojoio.only`) and whose own version is another is refused by name before anything runs: `[mojo-io] REFUSED release-version: the project <groupId>:<artifactId> is at version <its version> in its POM, and is released at <version>.` `0.0.0-dev`, what a build that is no release is given, checks nothing. |
@@ -226,7 +225,7 @@ of your `settings.xml`, so a project that uses a published version needs:
 | Module | |
 |---|---|
 | `mojo-io-spec` | The formats: the model's constants, state files, JSON. JDK only, so it can be adopted anywhere. |
-| `mojo-io-maven-extension` | The core extension: the describing builder, the execution strategy, project-state diff and replay, the reader of handed artifacts, resolution for a fetch. |
+| `mojo-io-maven-extension` | The core extension: the describing builder, the execution strategy, project-state diff and replay, resolution for a fetch. |
 | `mojo-io-it` | Integration tests that fork real Maven 3.9 / 4 builds of the projects in `src/it/projects`, some through a small sandboxed reference build system (`ReferenceBuildSystem`). |
 | `mojo-io-dist` | The extension's jars as one archive, built reproducibly. |
 | `mise.toml`, `mise-tasks/` | Toolchain and tasks. |

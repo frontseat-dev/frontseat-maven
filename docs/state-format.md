@@ -45,7 +45,10 @@ jar), the state file isn't replayed, and the build log says which file is missin
 
 ## Replay rules
 
-- **When:** before a project's executions run, at most once per execution and build.
+- **When:** before a project's executions run, at most once per execution and build. A plugin built in
+  the reactor that a project of the build uses, with the reactor projects it needs, is replayed through
+  `package` earlier, before Maven plans: Maven 3 plans every project of the build, those that run nothing
+  among them, from its plugins' descriptors.
 - **Own state:** the state of every recorded execution of the project that doesn't run in this build
   and hasn't run in it, through the last phase of the executions Maven runs it with (all of it if a
   phase of them is unknown). Compiling doesn't replay what packaging recorded. An execution bound
