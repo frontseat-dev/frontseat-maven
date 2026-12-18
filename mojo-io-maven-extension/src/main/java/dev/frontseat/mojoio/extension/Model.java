@@ -87,7 +87,7 @@ public class Model {
         p.put("packaging", project.getPackaging());
         List<String> poms = new ArrayList<>();
         for (MavenProject cur = project; cur != null && cur.getFile() != null; cur = cur.getParent()) {
-            Path pom = cur.getFile().toPath().toAbsolutePath().normalize();
+            Path pom = VersionMapping.source(cur.getFile()).toPath().toAbsolutePath().normalize();
             if (!pom.startsWith(root)) {
                 break;
             }
@@ -497,7 +497,7 @@ public class Model {
         }
         Set<String> beside = new TreeSet<>();
         for (MavenProject cur = project; cur != null && cur.getFile() != null; cur = cur.getParent()) {
-            Path pom = cur.getFile().toPath().toAbsolutePath().normalize();
+            Path pom = VersionMapping.source(cur.getFile()).toPath().toAbsolutePath().normalize();
             if (pom.startsWith(root) && !pom.startsWith(base)) {
                 beside.add(relative(root, pom));
             }

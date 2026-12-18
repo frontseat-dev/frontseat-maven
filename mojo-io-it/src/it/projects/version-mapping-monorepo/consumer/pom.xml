@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <!-- Not of the reactor: what consumes a project from where it was installed, with nothing else at hand. -->
+  <groupId>com.example.consumer</groupId>
+  <artifactId>consumer</artifactId>
+  <version>1</version>
+
+  <repositories>
+    <repository>
+      <id>released</id>
+      <url>${released.url}</url>
+    </repository>
+  </repositories>
+
+  <dependencies>
+    <dependency>
+      <groupId>${consumed.group}</groupId>
+      <artifactId>${consumed.artifact}</artifactId>
+      <version>${consumed.version}</version>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <pluginManagement>
+      <plugins>
+        <plugin><artifactId>maven-clean-plugin</artifactId><version>3.4.0</version></plugin>
+        <plugin><artifactId>maven-resources-plugin</artifactId><version>3.3.1</version></plugin>
+        <plugin><artifactId>maven-compiler-plugin</artifactId><version>3.13.0</version></plugin>
+        <plugin><artifactId>maven-surefire-plugin</artifactId><version>3.5.2</version></plugin>
+        <plugin><artifactId>maven-jar-plugin</artifactId><version>3.4.2</version></plugin>
+        <plugin><artifactId>maven-install-plugin</artifactId><version>3.1.3</version></plugin>
+        <plugin><artifactId>maven-dependency-plugin</artifactId><version>3.8.1</version></plugin>
+        <plugin><artifactId>maven-deploy-plugin</artifactId><version>3.1.3</version></plugin>
+      </plugins>
+    </pluginManagement>
+  </build>
+</project>

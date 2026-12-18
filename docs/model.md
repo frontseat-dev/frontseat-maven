@@ -71,7 +71,7 @@ A reader refuses a `format` or `version` it does not know.
 | Field | What it is |
 |---|---|
 | `id` | `groupId:artifactId`. |
-| `version` | The project's version, as its model says it. |
+| `version` | The project's version, as its model says it: with a release's versions mapped, where the build is told them ([Release versions](../README.md#release-versions)). |
 | `path` | The project's directory. |
 | `packaging` | The project's packaging. |
 | `poms` | Its POM, then each parent's, as long as the parent's POM is beneath the reactor's directory. |

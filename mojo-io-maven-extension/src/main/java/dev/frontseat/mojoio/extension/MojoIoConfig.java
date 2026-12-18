@@ -61,11 +61,32 @@ import org.apache.maven.project.MavenProject;
  *   <li>{@code mojoio.release.pom} (default unset): where that project's POM is written once the build has
  *       passed, with the version Maven built it at in place of what Maven's CI-friendly properties say
  *       ({@link ReleaseFiles#pom}).</li>
+ *   <li>{@code mojoio.versions} (default unset): comma-separated {@code directory=version}: each project whose
+ *       POM the directory holds (the deepest named, of these and {@code mojoio.released}) is set to that
+ *       version, and every place of the reactor's POMs that names it at its present version, as Maven
+ *       evaluates it there, says the new one ({@link VersionMapping}). A directory is read from the directory
+ *       of the POM Maven is given, the reactor's root.</li>
+ *   <li>{@code mojoio.released} (default unset): comma-separated {@code directory=version}: each project whose
+ *       POM the directory holds does not move, and every place that names it at its present version says the
+ *       version it was released at; it keeps its own version.</li>
+ *   <li>{@code mojoio.versions.of} (default unset): comma-separated
+ *       {@code groupId:artifactId:version=version}: what another reactor provides, which a place that names it
+ *       at the first version names at the second.</li>
+ *   <li>{@code mojoio.reactors} (default unset): comma-separated POMs, or directories holding one, of other
+ *       reactors of the repository, read from the reactor's root as the directories are, and read as written
+ *       beside this one before the build, so that the directories map what they provide too.</li>
  * </ul>
  */
 public record MojoIoConfig(List<Path> describe, Resolve resolve, Set<String> only, String from, Set<String> omit,
                            Map<String, Path> artifacts, Path artifactExpect, String releaseVersion,
-                           Set<String> releaseUnserved, Path releaseArtifact, Path releasePom) {
+                           Set<String> releaseUnserved, Path releaseArtifact, Path releasePom,
+                           Map<Path, String> versions, Map<Path, String> released, Map<String, String> versionsOf,
+                           List<Path> reactors) {
+
+    /** Whether the session maps a release's versions ({@link VersionMapping}): told any mapping at all. */
+    public boolean maps() {
+        return !versions.isEmpty() || !released.isEmpty() || !versionsOf.isEmpty();
+    }
 
     /** What a description resolves. */
     public enum Resolve { NONE, DEPENDENCIES, BUILD }
@@ -87,12 +108,23 @@ public record MojoIoConfig(List<Path> describe, Resolve resolve, Set<String> onl
     }
 
     public static MojoIoConfig from(MavenSession session) {
-        return from(session.getUserProperties(), session.getSystemProperties(),
-                session.getRequest().getBaseDirectory() == null ? Paths.get("")
-                        : Paths.get(session.getRequest().getBaseDirectory()));
+        Path base = session.getRequest().getBaseDirectory() == null ? Paths.get("")
+                : Paths.get(session.getRequest().getBaseDirectory());
+        java.io.File pom = session.getRequest().getPom();
+        return from(session.getUserProperties(), session.getSystemProperties(), base,
+                pom == null || pom.getAbsoluteFile().getParentFile() == null ? base
+                        : pom.getAbsoluteFile().getParentFile().toPath());
     }
 
     static MojoIoConfig from(Properties user, Properties system, Path base) {
+        return from(user, system, base, base);
+    }
+
+    /**
+     * {@code reactor} is the directory of the POM Maven is given, the directories of a mapping are read from:
+     * Maven 4's base directory is the root it finds above, not where it runs.
+     */
+    static MojoIoConfig from(Properties user, Properties system, Path base, Path reactor) {
         return new MojoIoConfig(
                 list(get(user, system, "mojoio.describe", "")).stream()
                         .map(f -> base.resolve(f).toAbsolutePath().normalize()).toList(),
@@ -105,7 +137,56 @@ public record MojoIoConfig(List<Path> describe, Resolve resolve, Set<String> onl
                 get(user, system, "mojoio.release.version", null),
                 new TreeSet<>(list(get(user, system, "mojoio.release.unserved", ""))),
                 path(base, get(user, system, "mojoio.release.artifact", null)),
-                path(base, get(user, system, "mojoio.release.pom", null)));
+                path(base, get(user, system, "mojoio.release.pom", null)),
+                directories(reactor, "mojoio.versions", get(user, system, "mojoio.versions", "")),
+                directories(reactor, "mojoio.released", get(user, system, "mojoio.released", "")),
+                coordinates(get(user, system, "mojoio.versions.of", "")),
+                list(get(user, system, "mojoio.reactors", "")).stream()
+                        .map(f -> reactor.resolve(f).toAbsolutePath().normalize()).toList());
+    }
+
+    /** {@code directory=version}, comma-separated, each directory read from {@code base}. */
+    static Map<Path, String> directories(Path base, String option, String list) {
+        Map<Path, String> out = new LinkedHashMap<>();
+        for (String entry : list(list)) {
+            int at = entry.lastIndexOf('=');
+            String version = at < 0 ? "" : entry.substring(at + 1).trim();
+            if (at <= 0 || !version(version)) {
+                throw new Resolution.Refused("unknown-option", option + " names a directory by what is no "
+                        + "directory=version.");
+            }
+            Path directory = base.resolve(entry.substring(0, at).trim()).toAbsolutePath().normalize();
+            String before = out.putIfAbsent(directory, version);
+            if (before != null && !before.equals(version)) {
+                throw new Resolution.Refused("unknown-option", option + " names one directory at two versions.");
+            }
+        }
+        return out;
+    }
+
+    /** {@code groupId:artifactId:version=version}, comma-separated, keyed by {@code groupId:artifactId:version}. */
+    static Map<String, String> coordinates(String list) {
+        Map<String, String> out = new LinkedHashMap<>();
+        for (String entry : list(list)) {
+            int at = entry.lastIndexOf('=');
+            String[] parts = at < 0 ? new String[0] : entry.substring(0, at).split(":", -1);
+            String version = at < 0 ? "" : entry.substring(at + 1).trim();
+            if (parts.length != 3 || Arrays.stream(parts).anyMatch(String::isBlank) || !version(version)) {
+                throw new Resolution.Refused("unknown-option", "mojoio.versions.of names a coordinate by what is no "
+                        + "groupId:artifactId:version=version.");
+            }
+            String key = parts[0].trim() + ":" + parts[1].trim() + ":" + parts[2].trim();
+            String before = out.putIfAbsent(key, version);
+            if (before != null && !before.equals(version)) {
+                throw new Resolution.Refused("unknown-option", "mojoio.versions.of maps one coordinate to two versions.");
+            }
+        }
+        return out;
+    }
+
+    /** A version a place may say literally: no expression, nothing that is no text of a version. */
+    private static boolean version(String version) {
+        return !version.isEmpty() && version.chars().noneMatch(c -> Character.isWhitespace(c) || "${}<>&\"'/".indexOf(c) >= 0);
     }
 
     private static Resolve resolve(String value) {

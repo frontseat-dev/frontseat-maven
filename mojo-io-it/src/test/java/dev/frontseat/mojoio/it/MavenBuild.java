@@ -21,9 +21,22 @@ import java.util.stream.Stream;
 final class MavenBuild {
 
     private final Path projectDir;
+    /** A local repository of the build's own, else the shared one. */
+    private final Path localRepository;
+    /** Read-only repositories after it, the shared one last. */
+    private final List<Path> tail;
+    /** Variables of the environment Maven is run with, besides this one's. */
+    private final java.util.Map<String, String> environment;
 
     private MavenBuild(Path projectDir) {
+        this(projectDir, null, List.of(), java.util.Map.of());
+    }
+
+    private MavenBuild(Path projectDir, Path localRepository, List<Path> tail, java.util.Map<String, String> environment) {
         this.projectDir = projectDir;
+        this.localRepository = localRepository;
+        this.tail = tail;
+        this.environment = environment;
     }
 
     /** Copies {@code src/it/projects/<name>} to {@code target/it/<testName>/<checkout>}. */
@@ -72,7 +85,22 @@ final class MavenBuild {
 
     /** The same Maven, run in {@code dir} instead (a build system's sandbox). */
     MavenBuild at(Path dir) {
-        return new MavenBuild(dir);
+        return new MavenBuild(dir, localRepository, tail, environment);
+    }
+
+    /**
+     * The same build, installing into a local repository of its own and reading, after it, {@code tail} and
+     * then the shared one ({@code maven.repo.local.tail}), so that nothing it installs reaches the shared one.
+     */
+    MavenBuild installingInto(Path localRepository, Path... tail) {
+        return new MavenBuild(projectDir, localRepository, List.of(tail), environment);
+    }
+
+    /** The same build, run with {@code variables} in its environment besides this one's. */
+    MavenBuild withEnvironment(java.util.Map<String, String> variables) {
+        java.util.Map<String, String> all = new java.util.HashMap<>(environment);
+        all.putAll(variables);
+        return new MavenBuild(projectDir, localRepository, tail, java.util.Map.copyOf(all));
     }
 
     Result run(String... goals) {
@@ -103,13 +131,25 @@ final class MavenBuild {
             cmd.add("-Dmvnd.noModelCache=true");
         }
         String localRepo = System.getProperty("mojoio.it.localRepo");
-        if (localRepo != null && !localRepo.isBlank()) {
+        if (localRepository != null) {
+            List<String> chain = new ArrayList<>();
+            tail.forEach(t -> chain.add(t.toString()));
+            if (localRepo != null && !localRepo.isBlank()) {
+                chain.add(localRepo);
+            }
+            cmd.add("-Dmaven.repo.local=" + localRepository);
+            if (!chain.isEmpty()) {
+                cmd.add("-Dmaven.repo.local.tail=" + String.join(",", chain));
+            }
+        } else if (localRepo != null && !localRepo.isBlank()) {
             cmd.add("-Dmaven.repo.local=" + localRepo);
         }
         cmd.addAll(List.of(goals));
         try {
             Path log = Files.createTempFile(projectDir.getParent(), "build-", ".log");
-            Process process = new ProcessBuilder(cmd)
+            ProcessBuilder builder = new ProcessBuilder(cmd);
+            builder.environment().putAll(environment);
+            Process process = builder
                     .directory(projectDir.toFile())
                     .redirectErrorStream(true)
                     .redirectOutput(log.toFile())

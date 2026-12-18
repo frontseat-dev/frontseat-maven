@@ -100,6 +100,69 @@ Read from `-D` user properties first, then system properties.
 | `mojoio.release.unserved` | unset | Comma-separated project ids (`groupId:artifactId`) a tool does not release. Told a release's version, other than `0.0.0-dev`, the build is refused by name before anything runs (`release-not-served`). |
 | `mojoio.release.artifact` | unset | Where the main artifact of the one project whose mojos run is copied once the build has passed; refused by name (`release-artifact`) where Maven made no main artifact file, or where not one project's mojos ran. |
 | `mojoio.release.pom` | unset | Where that project's POM is written once the build has passed: as its file says it, but with the version Maven built it at where its version or its parent's is made of Maven's CI-friendly properties (`${revision}`, `${sha1}`, `${changelist}`), and each of those the build was told (`-Drevision=…`) said as told in its own properties, as the build had it whatever profile is active, and in each profile that defines it, so that whoever reads it from a repository reads the version it is published at. Read and written in the encoding the POM says. Asked for without `mojoio.release.artifact`, the POM is written alone. Told a release's version, a POM of a model other than 4.0.0 is refused by name (`release-pom-model`): Maven 4 publishes a consumer POM made of it, which is not made here. |
+| `mojoio.versions` | unset | Comma-separated `directory=version`, each directory read from the directory of the POM Maven is given (the reactor's root): the version a release sets each project to whose POM the directory holds (the deepest directory named, of these and `mojoio.released`). See [Release versions](#release-versions). |
+| `mojoio.released` | unset | Comma-separated `directory=version`: each project whose POM the directory holds does not move; what names it names the version it was released at, and it keeps its own version. |
+| `mojoio.versions.of` | unset | Comma-separated `groupId:artifactId:version=version`: what another reactor provides, which a place that names it at the first version names at the second. |
+| `mojoio.reactors` | unset | Comma-separated POMs, or directories holding one, of other reactors of the repository, read from the reactor's root: read as written beside this one, so that the directories map what they provide too. |
+
+### Release versions
+
+A build told a mapping (`mojoio.versions`, `mojoio.released`, `mojoio.versions.of`) builds at those versions
+with no source rewritten. Before Maven reads the reactor for the build, mojo-io has Maven read it as it is
+written (with the reactors `mojoio.reactors` names; Maven 3.9's project builder, Maven 4's model builder), and
+learns each project's present version and what each version expression evaluates to. Then every place of a
+POM where a coordinate's version is written (the project's own, its parent, dependencies, managed dependencies
+and imports, plugins, managed plugins, plugins' dependencies, build extensions, and the same in each profile)
+whose group and artifact are a mapped project's, and whose version, as Maven evaluates it there, is that
+project's present version, says the new version, literally: as Maven 3.9 reads the POM, through a
+`ModelProcessor`, and as Maven 4 reads it, through the SPI `ModelTransformer`. A place is read by Maven's own
+interpolator, as Maven reads the model in that session (user and system properties, the environment as
+`${env.…}`): outside a profile, or in an active one, with the properties Maven merged for the active profiles
+(the later in the POM over the earlier); in an inactive profile, with that profile's own properties over the
+project's. What Maven does not evaluate there (an unset variable, `${settings.…}`) it reads as written, and so
+it names no version and is left alone; where Maven cannot build a project so, the build fails, before anything
+runs, saying what Maven says. Properties are never changed, so a version
+written plainly, held in a property, inherited or `${revision}` is mapped alike, while a deliberate reference to
+another version and every coordinate of another project are left alone. A project that does not move
+(`mojoio.released`), or that no directory maps, keeps its own version: where it inherited it from a parent that
+moves, its present version is written in its POM.
+
+A place a parent writes is read by Maven in every project that inherits it, with that project's properties,
+`${project.version}` and the parent's profiles as Maven activates them in that project. The parent's place is mapped
+as the parent reads it. A project that inherits it reads what it reads there: the new version where it names a
+mapped project at its present version, else what Maven's interpolator makes of it in the project at its mapped
+version. Where that is not what it would inherit (a child that says `lib.version` is 1.2.0 under a parent whose
+place now says 1.4.0), its POM is given an entry of its own, as flatten writes one: a copy of the parent's entry
+(scope, optional, exclusions and all, as Maven takes a project's own entry whole) at that version, or, where its own
+entry of the key writes no version, that version. An import it inherits is given it of its own with every other
+import it inherits, in Maven's order, since the first import of a managed entry wins. Maven's inheritance then gives
+the project that version in the build and to whoever consumes the POM it publishes. What a project inherits, and
+from where, is known by where Maven says it read each version (its input locations); imports, which an effective
+model keeps none of, are read from the parents' POMs.
+
+Once the projects are read, each is held to what the mapping decided, and refused by name (`version-mapping`)
+before anything runs where it is not: every version Maven read where it says, every BOM it imports, and, of every
+dependency and managed dependency, its scope, whether it is optional, its exclusions and the BOM it is managed by, as
+the reactor read as written said them; and no project may still name a mapped project at the version it moves from.
+A property that itself derives from `${project.version}` is read at its value as written, so a place that reads it
+and differs between a parent and a child can be refused there. So is a project whose inherited imports must change where
+Maven orders imports otherwise than its POM's own section, then what it inherits (Maven 3.9 puts a project's own
+profiles' imports before what it inherits; Maven 4 puts a parent's profiles' imports after what that parent
+inherits): the imports are held to what Maven imported as written, mapped, and the BOM each managed entry comes from to
+what it came from as written, and a difference is refused, never published.
+
+Once the projects are read, and before any mojo runs, the POM of each project whose mojos run, with the same
+places changed and every other character kept, is written beside it as `.mojo-io-` and its own file's name
+(`.mojo-io-pom.xml`, as flatten writes `.flattened-pom.xml`) and made the project's POM file: what Maven 3.9 installs and deploys, and Maven 4's build POM;
+Maven 4's consumer POM is made from the mapped model. It is removed when the session ends.
+
+Refused by name: a directory mapped that is not there (`version-mapping`); a project mapped to a version that
+is no SNAPSHOT whose POM names a SNAPSHOT (`snapshot-reference`), as Maven's release plugin refuses one: its
+parent, dependencies, build and report plugins and build extensions as Maven built them, and the dependencies
+and plugins its own POM manages; a POM Maven read without its places, which another component that reads POMs
+ahead of mojo-io, or a model kept from an earlier read, would cause (`version-mapping`); and a mapping in the
+Maven Daemon without `-Dmvnd.noModelCache=true`, whose models outlive a build (`version-mapping`). With no
+mapping, nothing of this runs.
 
 ## Published versions
 

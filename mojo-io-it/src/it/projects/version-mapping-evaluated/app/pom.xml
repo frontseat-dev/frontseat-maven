@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>com.example.evaluated</groupId>
+    <artifactId>root</artifactId>
+    <version>1.3.0-SNAPSHOT</version>
+  </parent>
+  <artifactId>app</artifactId>
+
+  <dependencies>
+    <dependency>
+      <!-- The version the environment gave the parent's property. -->
+      <groupId>com.example.evaluated</groupId>
+      <artifactId>lib</artifactId>
+      <version>${lib.version}</version>
+    </dependency>
+  </dependencies>
+
+  <profiles>
+    <profile>
+      <!-- Active with b, which comes after it and sets v too: Maven reads v as b says it, here too. -->
+      <id>a</id>
+      <properties>
+        <v>1.0.0</v>
+      </properties>
+      <dependencyManagement>
+        <dependencies>
+          <dependency>
+            <groupId>com.example.evaluated</groupId>
+            <artifactId>lib</artifactId>
+            <version>${v}</version>
+          </dependency>
+        </dependencies>
+      </dependencyManagement>
+    </profile>
+    <profile>
+      <id>b</id>
+      <properties>
+        <v>${project.version}</v>
+      </properties>
+    </profile>
+    <profile>
+      <!-- Inactive: read with its own properties over the project's. -->
+      <id>inactive</id>
+      <properties>
+        <v>1.2.0</v>
+      </properties>
+      <dependencies>
+        <dependency>
+          <groupId>com.example.evaluated</groupId>
+          <artifactId>lib</artifactId>
+          <version>${v}</version>
+        </dependency>
+      </dependencies>
+    </profile>
+    <profile>
+      <!-- What Maven cannot evaluate in a model it reads as written: an unset variable, the settings. -->
+      <id>unevaluated</id>
+      <dependencies>
+        <dependency>
+          <groupId>com.example.evaluated</groupId>
+          <artifactId>lib</artifactId>
+          <version>${env.MOJOIO_IT_UNSET}</version>
+        </dependency>
+        <dependency>
+          <groupId>com.example.evaluated</groupId>
+          <artifactId>lib</artifactId>
+          <classifier>settings</classifier>
+          <version>${settings.localRepository}</version>
+        </dependency>
+      </dependencies>
+    </profile>
+    <profile>
+      <!-- A system property of the JVM Maven runs in. -->
+      <id>system</id>
+      <dependencies>
+        <dependency>
+          <groupId>com.example.evaluated</groupId>
+          <artifactId>lib</artifactId>
+          <version>${mojoio.it.lib}</version>
+        </dependency>
+      </dependencies>
+    </profile>
+  </profiles>
+</project>

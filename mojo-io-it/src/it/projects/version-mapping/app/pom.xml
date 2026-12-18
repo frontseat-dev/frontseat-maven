@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>com.example.mapping</groupId>
+    <artifactId>parent</artifactId>
+    <version>1.3.0-SNAPSHOT</version>
+  </parent>
+  <artifactId>app</artifactId>
+  <!-- A unit of its own. -->
+  <version>0.9.0-SNAPSHOT</version>
+
+  <dependencyManagement>
+    <dependencies>
+      <dependency>
+        <!-- The BOM, imported by a property the parent holds. -->
+        <groupId>com.example.mapping</groupId>
+        <artifactId>bom</artifactId>
+        <version>${shared.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
+
+  <dependencies>
+    <dependency>
+      <groupId>com.example.mapping</groupId>
+      <artifactId>lib</artifactId>
+    </dependency>
+  </dependencies>
+
+  <profiles>
+    <profile>
+      <id>extra</id>
+      <properties>
+        <lib.v>1.3.0-SNAPSHOT</lib.v>
+      </properties>
+      <dependencyManagement>
+        <dependencies>
+          <dependency>
+            <!-- Through the profile's own property. -->
+            <groupId>com.example.mapping</groupId>
+            <artifactId>lib</artifactId>
+            <version>${lib.v}</version>
+          </dependency>
+        </dependencies>
+      </dependencyManagement>
+      <dependencies>
+        <dependency>
+          <!-- A deliberate reference to an older release: left alone. -->
+          <groupId>com.example.mapping</groupId>
+          <artifactId>lib</artifactId>
+          <version>1.2.0</version>
+        </dependency>
+        <dependency>
+          <!-- Outside the reactor, at the reactor's version as written: left alone. -->
+          <groupId>org.example.outside</groupId>
+          <artifactId>thing</artifactId>
+          <version>1.3.0-SNAPSHOT</version>
+        </dependency>
+      </dependencies>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>com.example.mapping</groupId>
+            <artifactId>lib</artifactId>
+            <version>${lib.v}</version>
+          </plugin>
+        </plugins>
+        <pluginManagement>
+          <plugins>
+            <plugin>
+              <artifactId>maven-antrun-plugin</artifactId>
+              <dependencies>
+                <dependency>
+                  <groupId>com.example.mapping</groupId>
+                  <artifactId>lib</artifactId>
+                  <version>${lib.v}</version>
+                </dependency>
+              </dependencies>
+            </plugin>
+          </plugins>
+        </pluginManagement>
+      </build>
+    </profile>
+    <profile>
+      <id>older</id>
+      <properties>
+        <shared.version>1.2.0</shared.version>
+      </properties>
+      <dependencies>
+        <dependency>
+          <!-- The profile says what the property is here: 1.2.0, which is left alone. -->
+          <groupId>com.example.mapping</groupId>
+          <artifactId>lib</artifactId>
+          <version>${shared.version}</version>
+        </dependency>
+      </dependencies>
+    </profile>
+  </profiles>
+</project>

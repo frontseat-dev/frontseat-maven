@@ -13,10 +13,17 @@ import org.apache.maven.plugin.prefix.DefaultPluginPrefixRequest;
 import org.apache.maven.plugin.prefix.NoPluginFoundForPrefixException;
 import org.apache.maven.plugin.prefix.PluginPrefixResolver;
 import org.apache.maven.plugin.prefix.PluginPrefixResult;
+import org.apache.maven.project.DefaultProjectBuildingRequest;
 import org.apache.maven.project.MavenProject;
+import org.apache.maven.project.ProjectBuilder;
+import org.apache.maven.project.ProjectBuildingException;
+import org.apache.maven.project.ProjectBuildingResult;
+import org.eclipse.aether.DefaultRepositoryCache;
+import org.eclipse.aether.DefaultRepositorySystemSession;
 
 /**
- * At the start of the session: hands Maven what {@code mojoio.artifacts} names ({@link HandedArtifacts}).
+ * At the start of the session: hands Maven what {@code mojoio.artifacts} names ({@link HandedArtifacts}), and
+ * decides where a release's versions are mapped ({@link VersionMapping}).
  * Once the projects are read: refuses what a release or a fetch cannot hold. At the end: makes what a
  * fetch left the same each time ({@link FetchedRepository}), checks that a build restricted with
  * {@code mojoio.only} really built the projects it names, and says where Maven made a main artifact that
@@ -37,6 +44,9 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
     private final RuntimeInformation runtime;
     private final TestReport testReport;
     private final FetchSession fetch;
+    private final ProjectBuilder projectBuilder;
+    /** Maven 3.9's interpolator, taken only on Maven 3.9. */
+    private final javax.inject.Provider<org.apache.maven.model.interpolation.ModelInterpolator> interpolator;
 
     /**
      * The plugin Maven resolves {@code prefix} to, for {@code project}, as it does for a goal of the command
@@ -100,7 +110,11 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
     @Inject
     public MojoIoLifecycleParticipant(MojoIoExecutionStrategy strategy, HandedArtifacts handed,
                                       PluginPrefixResolver prefixes, MojoDescriptorCreator mojos,
-                                      RuntimeInformation runtime, TestReport testReport, FetchSession fetch) {
+                                      RuntimeInformation runtime, TestReport testReport, FetchSession fetch,
+                                      ProjectBuilder projectBuilder,
+                                      javax.inject.Provider<org.apache.maven.model.interpolation.ModelInterpolator> interpolator) {
+        this.projectBuilder = projectBuilder;
+        this.interpolator = interpolator;
         this.handed = handed;
         this.fetch = fetch;
         this.testReport = testReport;
@@ -118,9 +132,20 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
     @Override
     public void afterSessionStart(MavenSession session) throws MavenExecutionException {
         MojoIoConfig config;
+        VersionMapping.clear();
         try {
             config = MojoIoConfig.from(session);
             handed.use(config.artifacts());
+            if (config.maps() && System.getProperty("mvnd.id") != null
+                    && !"true".equals(session.getUserProperties().getProperty("mvnd.noModelCache",
+                    System.getProperty("mvnd.noModelCache")))) {
+                throw new Resolution.Refused("version-mapping", "the Maven Daemon keeps the models it reads from one "
+                        + "build to the next, and a mapped model would be read again where the POM has changed since. "
+                        + "Map versions with -Dmvnd.noModelCache=true.");
+            }
+            if (config.maps()) {
+                VersionMapping.use(asWritten(session, config));
+            }
         } catch (Resolution.Refused e) {
             throw new MavenExecutionException(e.getMessage(), (java.io.File) null);
         }
@@ -133,12 +158,219 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
     }
 
     /**
-     * Resolving for a fetch: a repository the fetch does not name for itself, a plugin with no version, and
-     * a project Tycho builds that a fetch cannot ask Tycho for, are refused before anything is resolved.
+     * Pass 1 of a release's versions ({@link VersionMapping}): the reactor, and the other reactors named
+     * ({@code mojoio.reactors}), read by Maven's own project builder as they are written, with a cache of their
+     * own, before Maven reads them for the build; what each project is and evaluates its expressions to
+     * decides the places of each POM.
+     */
+    private VersionMapping asWritten(MavenSession session, MojoIoConfig config) throws MavenExecutionException {
+        java.io.File top = session.getRequest().getPom();
+        if (top == null) {
+            throw new MavenExecutionException(new Resolution.Refused("version-mapping", "versions are mapped in a "
+                    + "reactor, and Maven was given no POM.").getMessage(), (java.io.File) null);
+        }
+        try {
+            // Each project's effective model, as the line of Maven read it: what its places are interpolated as.
+            java.util.Map<java.nio.file.Path, Object> models = new java.util.HashMap<>();
+            // Where Maven read each version of each effective model: what a project inherits, and from where.
+            java.util.Map<java.nio.file.Path, java.util.List<VersionMapping.Located>> located = new java.util.HashMap<>();
+            java.util.List<VersionMapping.Project> projects = read(session, config, top, models, located);
+            java.util.Map<java.nio.file.Path, java.util.Map<String, VersionMapping.Read>> facts = new java.util.HashMap<>();
+            models.forEach((pom, model) -> facts.put(pom, model instanceof org.apache.maven.model.Model three
+                    ? VersionMapping.facts(three) : AsWrittenOnMaven4.facts((org.apache.maven.api.model.Model) model)));
+            VersionMapping.Evaluator evaluator = evaluator(session, models);
+            VersionMapping mapping = VersionMapping.learn(projects, real(config.versions()), real(config.released()),
+                    config.versionsOf(), evaluator);
+            return mapping.inherit(projects, located, facts, evaluator);
+        } catch (AsWrittenOnMaven4.Unread e) {
+            throw new MavenExecutionException("[mojo-io] the reactor could not be read as it is written, to map "
+                    + "its versions: " + e.getMessage(), (java.io.File) null);
+        } catch (ProjectBuildingException e) {
+            StringBuilder problems = new StringBuilder();
+            if (e.getResults() != null) {
+                for (ProjectBuildingResult result : e.getResults()) {
+                    for (org.apache.maven.model.building.ModelProblem problem : result.getProblems()) {
+                        if (problem.getSeverity() != org.apache.maven.model.building.ModelProblem.Severity.WARNING) {
+                            problems.append("\n  ").append(problem.getMessage()).append(" @ ").append(problem.getSource());
+                        }
+                    }
+                }
+            }
+            throw new MavenExecutionException("[mojo-io] the reactor could not be read as it is written, to map "
+                    + "its versions: " + e.getMessage() + problems, e);
+        } catch (java.io.IOException e) {
+            throw new MavenExecutionException("[mojo-io] a POM could not be read to map its versions: "
+                    + e.getMessage(), e);
+        }
+    }
+
+    private VersionMapping.Evaluator evaluator(MavenSession session, java.util.Map<java.nio.file.Path, Object> models) {
+        return runtime.getMavenVersion().startsWith("3.")
+                ? AsWrittenOnMaven3.evaluator(interpolator.get(), session, cast(models))
+                : AsWrittenOnMaven4.evaluator(session, cast(models));
+    }
+
+    /**
+     * The reactor and the other reactors named ({@code mojoio.reactors}) as Maven reads them, each effective model
+     * kept in {@code models} and where Maven read each version of it in {@code located}. Maven 4 reads each root
+     * apart, and answers no import of one from another: each other reactor is read first, and its POMs are handed
+     * to the next as they are written.
+     */
+    private java.util.List<VersionMapping.Project> read(MavenSession session, MojoIoConfig config, java.io.File top,
+            java.util.Map<java.nio.file.Path, Object> models,
+            java.util.Map<java.nio.file.Path, java.util.List<VersionMapping.Located>> located)
+            throws ProjectBuildingException {
+        java.util.List<VersionMapping.Project> projects = new java.util.ArrayList<>();
+        java.util.Map<String, java.io.File> written = new java.util.HashMap<>();
+        java.util.List<java.io.File> roots = new java.util.ArrayList<>();
+        config.reactors().forEach(r -> roots.add(VersionMapping.pomOf(r.toFile()).toFile()));
+        roots.add(VersionMapping.pomOf(top).toFile());
+        for (java.io.File root : roots) {
+            DefaultProjectBuildingRequest request = new DefaultProjectBuildingRequest(session.getProjectBuildingRequest());
+            DefaultRepositorySystemSession first = new DefaultRepositorySystemSession(session.getRepositorySession());
+            first.setCache(new DefaultRepositoryCache());
+            first.setWorkspaceReader(new AsWritten(java.util.Map.copyOf(written), first.getWorkspaceReader()));
+            request.setRepositorySession(first);
+            request.setResolveDependencies(false);
+            request.setProcessPlugins(false);
+            java.util.List<VersionMapping.Project> read = new java.util.ArrayList<>();
+            try (Lent lent = Lent.to(session.getRepositorySession().getWorkspaceReader(),
+                    new AsWritten(java.util.Map.copyOf(written), null))) {
+                if (runtime.getMavenVersion().startsWith("3.")) {
+                    for (ProjectBuildingResult result : projectBuilder.build(java.util.List.of(root), true, request)) {
+                        VersionMapping.Project project = AsWrittenOnMaven3.project(result.getProject(), cast(models));
+                        read.add(project);
+                        located.put(project.pom(), AsWrittenOnMaven3.located(result.getProject()));
+                    }
+                } else {
+                    read.addAll(AsWrittenOnMaven4.read(session, root.toPath(), cast(models), located));
+                }
+            }
+            for (VersionMapping.Project project : read) {
+                projects.add(project);
+                written.putIfAbsent(project.groupId() + ":" + project.artifactId() + ":" + project.version(),
+                        project.pom().toFile());
+            }
+        }
+        return projects;
+    }
+
+    /**
+     * A reader lent to the front of Maven 4's own chain of workspace readers while a reactor is read as written,
+     * and taken back after: Maven 4 reads a reactor with its own session, not the one it is given, and fills
+     * that chain only once the reactor is read for the build. Maven 3.9's reader is not such a chain, and reads
+     * with the session it is given.
+     */
+    private record Lent(Object chain, java.lang.reflect.Method set, java.util.List<?> before) implements AutoCloseable {
+
+        static Lent to(org.eclipse.aether.repository.WorkspaceReader live, org.eclipse.aether.repository.WorkspaceReader first) {
+            if (live == null) {
+                return new Lent(null, null, null);
+            }
+            try {
+                java.lang.reflect.Method get = live.getClass().getMethod("getReaders");
+                java.lang.reflect.Method set = live.getClass().getMethod("setReaders", java.util.Collection.class);
+                java.util.List<Object> before = new java.util.ArrayList<>((java.util.Collection<?>) get.invoke(live));
+                java.util.List<Object> with = new java.util.ArrayList<>();
+                with.add(first);
+                with.addAll(before);
+                set.invoke(live, with);
+                return new Lent(live, set, before);
+            } catch (NoSuchMethodException none) {
+                return new Lent(null, null, null);
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalStateException("[mojo-io] Maven's workspace readers could not be read: " + e, e);
+            }
+        }
+
+        @Override
+        public void close() {
+            if (chain == null) {
+                return;
+            }
+            try {
+                set.invoke(chain, before);
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalStateException("[mojo-io] Maven's workspace readers could not be given back: " + e, e);
+            }
+        }
+    }
+
+    /**
+     * The POMs of other reactors as they are written, by {@code groupId:artifactId:version}, which a reactor read
+     * as written is answered with before anything else: an import or a parent of another reactor at its present
+     * version.
+     */
+    private static final class AsWritten implements org.eclipse.aether.repository.WorkspaceReader {
+        private static final org.eclipse.aether.repository.WorkspaceRepository REPOSITORY =
+                new org.eclipse.aether.repository.WorkspaceRepository("mojo-io-as-written");
+        private final java.util.Map<String, java.io.File> poms;
+        private final org.eclipse.aether.repository.WorkspaceReader next;
+
+        AsWritten(java.util.Map<String, java.io.File> poms, org.eclipse.aether.repository.WorkspaceReader next) {
+            this.poms = poms;
+            this.next = next;
+        }
+
+        @Override
+        public org.eclipse.aether.repository.WorkspaceRepository getRepository() {
+            return next != null ? next.getRepository() : REPOSITORY;
+        }
+
+        @Override
+        public java.io.File findArtifact(org.eclipse.aether.artifact.Artifact artifact) {
+            if ("pom".equals(artifact.getExtension()) && artifact.getClassifier().isEmpty()) {
+                java.io.File pom = poms.get(artifact.getGroupId() + ":" + artifact.getArtifactId() + ":"
+                        + artifact.getBaseVersion());
+                if (pom != null) {
+                    return pom;
+                }
+            }
+            return next == null ? null : next.findArtifact(artifact);
+        }
+
+        @Override
+        public java.util.List<String> findVersions(org.eclipse.aether.artifact.Artifact artifact) {
+            return next == null ? java.util.List.of() : next.findVersions(artifact);
+        }
+    }
+
+    /** The models of one line of Maven, which only that line's reader and evaluator name the type of. */
+    @SuppressWarnings("unchecked")
+    private static <T> java.util.Map<java.nio.file.Path, T> cast(java.util.Map<java.nio.file.Path, Object> models) {
+        return (java.util.Map<java.nio.file.Path, T>) (java.util.Map<?, ?>) models;
+    }
+
+    private static java.util.Map<java.nio.file.Path, String> real(java.util.Map<java.nio.file.Path, String> dirs) {
+        java.util.Map<java.nio.file.Path, String> out = new java.util.LinkedHashMap<>();
+        dirs.forEach((dir, version) -> out.put(VersionMapping.real(dir), version));
+        return out;
+    }
+
+    /**
+     * A release's versions: a POM read without its places, and a project released at a version that is no
+     * SNAPSHOT that names one, are refused by name; each mapped POM is written and made its project's file
+     * ({@link VersionMapping#projectsRead}). Resolving for a fetch: a repository the fetch does not name for
+     * itself, a plugin with no version, and a project Tycho builds that a fetch cannot ask Tycho for, are
+     * refused before anything is resolved.
      */
     @Override
     public void afterProjectsRead(MavenSession session) throws MavenExecutionException {
         var config = MojoIoConfig.from(session);
+        VersionMapping mapping = VersionMapping.current();
+        if (mapping != null) {
+            java.util.List<MavenProject> all = session.getAllProjects() != null ? session.getAllProjects()
+                    : session.getProjects();
+            try {
+                java.util.List<MavenProject> selected = session.getProjects() == null ? all : session.getProjects();
+                mapping.projectsRead(all, p -> config.runs(p) && selected.contains(p));
+            } catch (Resolution.Refused e) {
+                throw new MavenExecutionException(e.getMessage(),
+                        session.getTopLevelProject() == null ? null : session.getTopLevelProject().getFile());
+            } catch (java.io.IOException e) {
+                throw new MavenExecutionException("[mojo-io] a mapped POM could not be written: " + e.getMessage(), e);
+            }
+        }
         for (MavenProject project : session.getProjects()) {
             if (!config.runs(project)) continue;
             try {
@@ -188,6 +420,7 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
 
     @Override
     public void afterSessionEnd(MavenSession session) throws MavenExecutionException {
+        VersionMapping.clear();
         StateFiles.reset();
         handed.clear();
         MojoIoConfig config = MojoIoConfig.from(session);

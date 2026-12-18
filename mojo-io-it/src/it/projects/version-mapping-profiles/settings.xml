@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<settings>
+  <profiles>
+    <profile>
+      <!-- A profile of the settings of the same id as one of the reactor's. -->
+      <id>shared</id>
+      <properties>
+        <settings.shared>settings</settings.shared>
+      </properties>
+    </profile>
+  </profiles>
+</settings>
