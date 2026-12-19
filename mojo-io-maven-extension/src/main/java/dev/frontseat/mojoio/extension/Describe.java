@@ -121,8 +121,9 @@ public class Describe implements Builder {
     /** What {@code project} reads from outside, resolved as {@code resolve} says. */
     private List<Object> resolved(MavenSession session, MavenProject project, Set<String> reactor,
                                   MojoIoConfig.Resolve resolve) {
-        boolean build = resolve == MojoIoConfig.Resolve.BUILD;
-        List<MojoExecution> walked = build ? executions.of(session, project) : List.of();
+        boolean build = resolve == MojoIoConfig.Resolve.BUILD || resolve == MojoIoConfig.Resolve.DEPLOY;
+        List<MojoExecution> walked = !build ? List.of()
+                : executions.of(session, project, resolve == MojoIoConfig.Resolve.DEPLOY ? "deploy" : "verify");
         Map<MojoExecution, Function<String, Object>> evaluators = new HashMap<>();
         Set<MojoExecution> skipped = new LinkedHashSet<>();
         PathNormalizer normalizer = MojoIoExecutionStrategy.normalizer(session, project);

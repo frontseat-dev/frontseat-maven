@@ -40,6 +40,17 @@ injected.
   then: the main artifact's path (`mojoio.artifact.expect`) is said by name where Maven made it
   elsewhere.
 
+- **A build that stops** (`-Dmojoio.defer=<goals that need a key>`): each project stops before its first
+  execution of such a goal, of a goal whose effects cannot be recorded (Maven's install and deploy, which hand
+  what they do on through the session), or that reads what a project that stops has not made (`Stops`). Decided
+  before each execution, from the model and the executions Maven plans; nothing is discovered late. What the
+  state names is hashed once the session ends (`target/mojo-io/retained`).
+- **A continuation** (`-Dmojoio.continue deploy`): one session of the reactor, the projects that do not move left
+  out. Before anything runs: incomplete or unreadable state, a file that is not what the build left, and a
+  project that would deploy to nowhere are refused by name. Then each project replays its recorded executions up
+  to where it stops and runs from there; what Maven deploys is copied and listed (`mojoio.deployed`, an
+  `EventSpy` of Maven's repository events).
+
 ### What the build system owns
 
 The build system runs each task, checks its writes and caches the result, ideally in a fresh input

@@ -11,23 +11,19 @@ import java.util.TreeMap;
 import org.apache.maven.artifact.Artifact;
 import org.apache.maven.model.Resource;
 import org.apache.maven.project.MavenProject;
-import org.apache.maven.project.MavenProjectHelper;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
  * The parts of {@link MavenProject} that mojos commonly mutate and that later mojos read. A snapshot
  * is taken before an execution and diffed afterwards; the diff is recorded in the execution's state
  * file and replayed when the execution does not run.
  *
- * <p>Changes this class cannot replay (removed source roots, changed resources, replaced attachments)
- * make the recorded state incomplete rather than being silently dropped. Changes it cannot see at all
- * (static fields, system properties, the session) are why descriptors exist: mojos known to make
- * them are marked non-cacheable.
+ * <p>Changes this class cannot replay (removed source roots, changed resources, replaced attachments, a
+ * project moved to another directory) make the recorded state incomplete rather than being silently
+ * dropped. Changes it cannot see at all (static fields, the session, system properties in a parallel
+ * build) are not held: a goal known to make such changes is named among those whose effects cannot be recorded ({@link Stops#NOT_RECORDABLE}), and a
+ * build stops before it.
  */
 final class ProjectState {
-
-    private static final Logger LOG = LoggerFactory.getLogger(ProjectState.class);
 
     static final String COMPILE_SOURCE_ROOT = "compileSourceRoot";
     static final String TEST_COMPILE_SOURCE_ROOT = "testCompileSourceRoot";
@@ -35,6 +31,15 @@ final class ProjectState {
     static final String PROPERTY_REMOVED = "propertyRemoved";
     static final String ARTIFACT_FILE = "artifactFile";
     static final String ATTACHED_ARTIFACT = "attachedArtifact";
+    /** The project's POM file, where a mojo set another (flatten's, shade's dependency-reduced POM). */
+    static final String POM_FILE = "pomFile";
+    /** A {@link #POM_FILE} record's name where the project's directory moved with the file, as setFile moves it. */
+    static final String MOVED = "directory";
+    /**
+     * The project's original model, where a mojo set it to the model a file holds (flatten sets the flattened
+     * one, which it writes and makes the project's POM file): value = that file, read again on replay.
+     */
+    static final String ORIGINAL_MODEL = "originalModel";
     static final String SYSTEM_PROPERTY = "systemProperty";
     static final String SYSTEM_PROPERTY_REMOVED = "systemPropertyRemoved";
     /**
@@ -62,6 +67,12 @@ final class ProjectState {
     private final Map<String, Object> contextObjects;
     /** type:classifier -> file, in attachment order. */
     private final Map<String, String> attachedArtifacts;
+    /** type:classifier -> the artifact's identity ({@link #identity}), in attachment order. */
+    private final Map<String, String> attachedIdentities;
+    private final String pomFile;
+    /** The original model, by identity. */
+    private final Object originalModel;
+    private final String basedir;
 
     private ProjectState(MavenProject project, boolean trackSystemProperties) {
         compileSourceRoots = new ArrayList<>(project.getCompileSourceRoots());
@@ -98,10 +109,15 @@ final class ProjectState {
             }
         });
         attachedArtifacts = new LinkedHashMap<>();
+        attachedIdentities = new LinkedHashMap<>();
         for (Artifact a : project.getAttachedArtifacts()) {
-            attachedArtifacts.put(attachmentId(a.getType(), a.getClassifier()),
-                    a.getFile() == null ? null : a.getFile().getAbsolutePath());
+            String id = attachmentId(a.getType(), a.getClassifier());
+            attachedArtifacts.put(id, a.getFile() == null ? null : a.getFile().getAbsolutePath());
+            attachedIdentities.put(id, identity(a));
         }
+        pomFile = project.getFile() == null ? null : project.getFile().getAbsolutePath();
+        originalModel = project.getOriginalModel();
+        basedir = project.getBasedir() == null ? null : project.getBasedir().getAbsolutePath();
     }
 
     static ProjectState capture(MavenProject project) {
@@ -121,9 +137,17 @@ final class ProjectState {
             throw new NotCacheableException("execution changed project resources");
         }
         for (Map.Entry<String, String> e : attachedArtifacts.entrySet()) {
-            if (!Objects.equals(e.getValue(), after.attachedArtifacts.get(e.getKey()))) {
+            if (!Objects.equals(e.getValue(), after.attachedArtifacts.get(e.getKey()))
+                    || !Objects.equals(attachedIdentities.get(e.getKey()), after.attachedIdentities.get(e.getKey()))) {
                 throw new NotCacheableException("execution removed or replaced attached artifact " + e.getKey());
             }
+        }
+        // MavenProject.setFile moves the project's directory to the new POM's (shade's dependency-reduced POM
+        // where it is written elsewhere), which replay does as it did; any other move it cannot.
+        boolean followed = after.pomFile != null && after.basedir != null
+                && new File(after.pomFile).getParentFile().getAbsolutePath().equals(after.basedir);
+        if (!Objects.equals(basedir, after.basedir) && (!followed || Objects.equals(pomFile, after.pomFile))) {
+            throw new NotCacheableException("execution moved the project's directory");
         }
         Map<String, String> changed = new LinkedHashMap<>();
         after.properties.forEach((k, v) -> {
@@ -142,11 +166,22 @@ final class ProjectState {
                 records.add(new StateChange(CONTEXT_VALUE, k, n.normalize(v)));
             }
         });
-        after.contextObjects.forEach((k, v) -> {
-            if (contextObjects.get(k) != v) {
-                LOG.debug("[mojo-io] execution set context value {} ({}): not recorded", k, v.getClass().getName());
+        for (String k : contextValues.keySet()) {
+            if (!after.contextValues.containsKey(k)) {
+                throw new NotCacheableException("execution removed context value " + k);
             }
-        });
+        }
+        for (String k : contextObjects.keySet()) {
+            if (!after.contextObjects.containsKey(k) && !after.contextValues.containsKey(k)) {
+                throw new NotCacheableException("execution removed context value " + k);
+            }
+        }
+        for (Map.Entry<String, Object> e : after.contextObjects.entrySet()) {
+            if (contextObjects.get(e.getKey()) != e.getValue()) {
+                throw new NotCacheableException("execution set context value " + e.getKey() + " to an object ("
+                        + e.getValue().getClass().getName() + ")");
+            }
+        }
         if (!Objects.equals(artifactFile, after.artifactFile)) {
             records.add(new StateChange(ARTIFACT_FILE, "", n.normalize(after.artifactFile)));
         }
@@ -162,8 +197,24 @@ final class ProjectState {
         }
         for (Map.Entry<String, String> e : after.attachedArtifacts.entrySet()) {
             if (!attachedArtifacts.containsKey(e.getKey())) {
-                records.add(new StateChange(ATTACHED_ARTIFACT, e.getKey(), n.normalize(e.getValue())));
+                records.add(new StateChange(ATTACHED_ARTIFACT, after.attachedIdentities.get(e.getKey()),
+                        n.normalize(e.getValue())));
             }
+        }
+        if (!Objects.equals(pomFile, after.pomFile)) {
+            if (after.pomFile == null) {
+                throw new NotCacheableException("execution removed the project's POM file");
+            }
+            records.add(new StateChange(POM_FILE, Objects.equals(basedir, after.basedir) ? "" : MOVED,
+                    n.normalize(after.pomFile)));
+        }
+        if (originalModel != after.originalModel) {
+            // Replayable only as the model a file holds: the POM file the project has now, read as it is.
+            org.apache.maven.model.Model set = (org.apache.maven.model.Model) after.originalModel;
+            if (set == null || after.pomFile == null || !written(set).equals(written(read(new File(after.pomFile))))) {
+                throw new NotCacheableException("execution set the project's original model to one no file holds");
+            }
+            records.add(new StateChange(ORIGINAL_MODEL, "", n.normalize(after.pomFile)));
         }
         return records;
     }
@@ -181,7 +232,7 @@ final class ProjectState {
     }
 
     /** Replays normalized records onto {@code project}. */
-    static void apply(List<StateChange> records, MavenProject project, PathNormalizer n, MavenProjectHelper helper) {
+    static void apply(List<StateChange> records, MavenProject project, PathNormalizer n) {
         for (StateChange r : records) {
             String value = n.denormalize(r.value());
             switch (r.kind()) {
@@ -190,7 +241,22 @@ final class ProjectState {
                 case PROPERTY -> project.getProperties().setProperty(r.name(), value);
                 case PROPERTY_REMOVED -> project.getProperties().remove(r.name());
                 case ARTIFACT_FILE -> project.getArtifact().setFile(value == null ? null : new File(value));
-                case ATTACHED_ARTIFACT -> attach(project, r.name(), value, helper);
+                case ATTACHED_ARTIFACT -> attach(project, r.name(), value);
+                case POM_FILE -> {
+                    if (MOVED.equals(r.name())) {
+                        project.setFile(new File(value));
+                    } else {
+                        project.setPomFile(new File(value));
+                    }
+                }
+                case ORIGINAL_MODEL -> {
+                    org.apache.maven.model.Model model = read(new File(value));
+                    if (model == null) {
+                        throw new IllegalStateException("[mojo-io] the original model recorded, " + value
+                                + ", cannot be read");
+                    }
+                    project.setOriginalModel(model);
+                }
                 case SYSTEM_PROPERTY -> System.setProperty(r.name(), value);
                 case SYSTEM_PROPERTY_REMOVED -> System.clearProperty(r.name());
                 case CONTEXT_VALUE -> setContextValue(project, r.name(), value);
@@ -209,8 +275,10 @@ final class ProjectState {
             case PROPERTY_REMOVED -> !project.getProperties().containsKey(r.name());
             case ARTIFACT_FILE -> project.getArtifact() != null && project.getArtifact().getFile() != null
                     && project.getArtifact().getFile().getAbsolutePath().equals(value);
-            case ATTACHED_ARTIFACT -> project.getAttachedArtifacts().stream().anyMatch(a ->
-                    attachmentId(a.getType(), a.getClassifier()).equals(r.name()));
+            case ATTACHED_ARTIFACT -> project.getAttachedArtifacts().stream().anyMatch(a -> identity(a).equals(r.name()));
+            case POM_FILE -> project.getFile() != null && project.getFile().getAbsolutePath().equals(value);
+            case ORIGINAL_MODEL -> project.getOriginalModel() != null
+                    && written(project.getOriginalModel()).equals(written(read(new File(value))));
             case SYSTEM_PROPERTY -> Objects.equals(System.getProperty(r.name()), value);
             case SYSTEM_PROPERTY_REMOVED -> System.getProperty(r.name()) == null;
             case CONTEXT_VALUE -> Objects.equals(contextValue(project, r.name()), value);
@@ -287,17 +355,108 @@ final class ProjectState {
         return type + ":" + (classifier == null ? "" : classifier);
     }
 
-    private static void attach(MavenProject project, String id, String file, MavenProjectHelper helper) {
-        String[] tc = id.split(":", 2);
-        String classifier = tc.length > 1 && !tc[1].isEmpty() ? tc[1] : null;
+    /** The facts of an attached artifact Maven reads where it installs and deploys it, in a fixed order. */
+    private static final List<String> FACTS = List.of("type", "classifier", "extension", "directory", "packaging",
+            "language", "addedToClasspath", "includesDependencies");
+
+    /**
+     * An attached artifact's exact identity: its type and classifier, and the facts of its handler (the
+     * extension its file is installed and deployed with among them), as {@code name=value} pairs joined by
+     * {@code &}, each URL-encoded. Replay attaches the artifact with a handler of these facts, not with the one
+     * Maven would look up for its type, which a mojo need not have used.
+     */
+    static String identity(Artifact a) {
+        org.apache.maven.artifact.handler.ArtifactHandler h = a.getArtifactHandler();
+        Map<String, String> facts = new LinkedHashMap<>();
+        facts.put("type", a.getType());
+        facts.put("classifier", a.getClassifier() == null ? "" : a.getClassifier());
+        facts.put("extension", h == null ? a.getType() : h.getExtension());
+        facts.put("directory", h == null ? null : h.getDirectory());
+        facts.put("packaging", h == null ? null : h.getPackaging());
+        facts.put("language", h == null ? null : h.getLanguage());
+        facts.put("addedToClasspath", h == null ? null : String.valueOf(h.isAddedToClasspath()));
+        facts.put("includesDependencies", h == null ? null : String.valueOf(h.isIncludesDependencies()));
+        StringBuilder out = new StringBuilder();
+        for (String fact : FACTS) {
+            String value = facts.get(fact);
+            if (value == null) {
+                continue;
+            }
+            if (out.length() > 0) {
+                out.append('&');
+            }
+            out.append(fact).append('=').append(java.net.URLEncoder.encode(value, java.nio.charset.StandardCharsets.UTF_8));
+        }
+        return out.toString();
+    }
+
+    /** The facts {@link #identity} wrote. */
+    static Map<String, String> facts(String identity) {
+        Map<String, String> facts = new LinkedHashMap<>();
+        for (String pair : identity.split("&")) {
+            int at = pair.indexOf('=');
+            if (at <= 0 || !FACTS.contains(pair.substring(0, at))) {
+                throw new IllegalStateException("not an attached artifact's identity: " + identity);
+            }
+            facts.put(pair.substring(0, at), java.net.URLDecoder.decode(pair.substring(at + 1),
+                    java.nio.charset.StandardCharsets.UTF_8));
+        }
+        if (!facts.containsKey("type") || !facts.containsKey("extension")) {
+            throw new IllegalStateException("not an attached artifact's identity: " + identity);
+        }
+        return facts;
+    }
+
+    /**
+     * Attaches the artifact {@code identity} says, at {@code file}, with a handler of the facts recorded. Where
+     * one of its type and classifier is attached already (replayed twice), it is pointed at the file.
+     */
+    private static void attach(MavenProject project, String identity, String file) {
+        Map<String, String> facts = facts(identity);
+        String type = facts.get("type");
+        String classifier = facts.getOrDefault("classifier", "").isEmpty() ? null : facts.get("classifier");
         for (Artifact a : project.getAttachedArtifacts()) {
-            if (attachmentId(a.getType(), a.getClassifier()).equals(id)) {
-                a.setFile(new File(file)); // already attached (e.g. replayed twice): just point at the file
+            if (attachmentId(a.getType(), a.getClassifier()).equals(attachmentId(type, classifier))) {
+                a.setFile(new File(file));
                 return;
             }
         }
-        helper.attachArtifact(project, tc[0], classifier, new File(file));
+        Recorded handler = new Recorded(facts.get("extension"), facts.get("directory"), classifier,
+                facts.get("packaging"), Boolean.parseBoolean(facts.get("includesDependencies")), facts.get("language"),
+                Boolean.parseBoolean(facts.get("addedToClasspath")));
+        Artifact artifact = new org.apache.maven.artifact.DefaultArtifact(project.getGroupId(), project.getArtifactId(),
+                project.getVersion(), null, type, classifier, handler);
+        artifact.setFile(new File(file));
+        project.addAttachedArtifact(artifact);
     }
+
+    /** The model {@code file} holds, as Maven's reader reads it; {@code null} where it cannot be read. */
+    private static org.apache.maven.model.Model read(File file) {
+        try (java.io.InputStream in = java.nio.file.Files.newInputStream(file.toPath())) {
+            return new org.apache.maven.model.io.xpp3.MavenXpp3Reader().read(in, false);
+        } catch (java.io.IOException | org.codehaus.plexus.util.xml.pull.XmlPullParserException e) {
+            return null;
+        }
+    }
+
+    /** A model as Maven's writer writes it: two models it writes alike say the same. */
+    private static String written(org.apache.maven.model.Model model) {
+        if (model == null) {
+            return "";
+        }
+        java.io.StringWriter out = new java.io.StringWriter();
+        try {
+            new org.apache.maven.model.io.xpp3.MavenXpp3Writer().write(out, model);
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+        return out.toString();
+    }
+
+    /** A handler of the facts a state recorded, as the one an artifact was attached with said them. */
+    private record Recorded(String getExtension, String getDirectory, String getClassifier, String getPackaging,
+                            boolean isIncludesDependencies, String getLanguage, boolean isAddedToClasspath)
+            implements org.apache.maven.artifact.handler.ArtifactHandler {}
 
     private static List<String> describe(List<Resource> resources) {
         List<String> out = new ArrayList<>();

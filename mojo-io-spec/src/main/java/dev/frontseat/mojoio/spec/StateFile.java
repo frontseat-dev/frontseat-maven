@@ -17,7 +17,7 @@ import java.util.List;
  * {@code target/} restores the state too, and the extension replays it.
  *
  * <pre>
- * mojo-io-state 1
+ * mojo-io-state 2
  * execution org.apache.maven.plugins:maven-compiler-plugin:3.13.0:compile@default-compile
  * phase compile                                  (the lifecycle phase it is bound to, if any)
  * change compileSourceRoot % @@BASEDIR@@/target/generated-sources/annotations
@@ -30,7 +30,7 @@ import java.util.List;
  */
 public record StateFile(String execution, String phase, List<StateChange> changes, String incompleteReason) {
 
-    public static final String HEADER = "mojo-io-state 1";
+    public static final String HEADER = "mojo-io-state 2";
 
     public StateFile {
         changes = List.copyOf(changes);

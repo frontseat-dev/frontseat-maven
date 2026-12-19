@@ -89,7 +89,7 @@ Read from `-D` user properties first, then system properties.
 | Property | Default | |
 |---|---|---|
 | `mojoio.describe` | unset | With `-b mojoio-describe`, write the reactor's model ([format](docs/model.md)) to this file and build nothing. Several files, comma-separated, are each written the same model, so a tool can hand each project of a reactor a file of its own. |
-| `mojoio.resolve` | unset | With `mojoio.describe`: `dependencies` resolves each project's own dependencies, from its model alone, and lists them in the model (`resolved`); `build` resolves, besides, every artifact an offline build up to `verify` reads: each external build plugin bound up to `verify`, what a project adds to a reactor plugin, the compiler's annotation processors, the providers Surefire and Failsafe pick, and what Tycho reads of p2. Either refuses by name a version that floats (a range, `LATEST` or `RELEASE`), a SNAPSHOT from outside the reactor and a plugin with no version, which no fetch can hold. |
+| `mojoio.resolve` | unset | With `mojoio.describe`: `dependencies` resolves each project's own dependencies, from its model alone, and lists them in the model (`resolved`); `build` resolves, besides, every artifact an offline build up to `verify` reads: each external build plugin bound up to `verify`, what a project adds to a reactor plugin, the compiler's annotation processors, the providers Surefire and Failsafe pick, and what Tycho reads of p2; `deploy` resolves what `build` does, and each external build plugin bound after `verify` through `deploy` (Maven's install and deploy among them), which a session that continues a build runs ([Continuing a build](#continuing-a-build)). Each refuses by name a version that floats (a range, `LATEST` or `RELEASE`), a SNAPSHOT from outside the reactor and a plugin with no version, which no fetch can hold. |
 | `mojoio.only` | unset | Comma-separated project ids (`groupId:artifactId` or `artifactId`). Other projects in the reactor replay their state but run no mojos, so `-pl app -am -Dmojoio.only=app` builds only `app` against its upstream projects' outputs ([rules](docs/state-format.md#replay-rules)). |
 | `mojoio.from` | unset | A phase of the default lifecycle. Of the projects `mojoio.only` selects, executions bound before it are not run: their recorded state is replayed, as an earlier run of the project left it. |
 | `mojoio.omit` | unset | Comma-separated `groupId:artifactId:goal`; executions of those goals are not run (a build that runs no test leaves out the goals that run them). |
@@ -103,6 +103,10 @@ Read from `-D` user properties first, then system properties.
 | `mojoio.versions` | unset | Comma-separated `directory=version`, each directory read from the directory of the POM Maven is given (the reactor's root): the version a release sets each project to whose POM the directory holds (the deepest directory named, of these and `mojoio.released`). See [Release versions](#release-versions). |
 | `mojoio.released` | unset | Comma-separated `directory=version`: each project whose POM the directory holds does not move; what names it names the version it was released at, and it keeps its own version. |
 | `mojoio.versions.of` | unset | Comma-separated `groupId:artifactId:version=version`: what another reactor provides, which a place that names it at the first version names at the second. |
+| `mojoio.defer` | unset | Comma-separated `groupId:artifactId:goal`: goals that need what the build is not given, as a key (`org.apache.maven.plugins:maven-gpg-plugin:sign`, `org.apache.maven.plugins:maven-jarsigner-plugin:sign`). Given, even naming none (`-Dmojoio.defer=`), the build stops each project before its first execution of one of them, of a goal whose effects mojo-io cannot record, or that reads what a project that stops has not made; see [Continuing a build](#continuing-a-build). |
+| `mojoio.continue` | unset | `true`: continue the reactor from what earlier builds recorded, in one session, through the goal asked for (`deploy`); see [Continuing a build](#continuing-a-build). Takes neither `mojoio.only` nor `mojoio.from`. |
+| `mojoio.deployed` | unset | A directory: each file Maven deploys in the session is copied beneath it, at the path a repository holds it at, and listed in its `deployed.json`. |
+| `mojoio.incomplete` | unset | Where the executions whose state this session recorded incomplete are reported (`{"incomplete": [{"project", "execution", "phase", "reason"}]}`): a change mojo-io saw and cannot replay, which a tool does not continue from. |
 | `mojoio.reactors` | unset | Comma-separated POMs, or directories holding one, of other reactors of the repository, read from the reactor's root: read as written beside this one, so that the directories map what they provide too. |
 
 ### Release versions
@@ -163,6 +167,62 @@ and plugins its own POM manages; a POM Maven read without its places, which anot
 ahead of mojo-io, or a model kept from an earlier read, would cause (`version-mapping`); and a mapping in the
 Maven Daemon without `-Dmvnd.noModelCache=true`, whose models outlive a build (`version-mapping`). With no
 mapping, nothing of this runs.
+
+### Continuing a build
+
+A build that has no key (a release's, in a sandbox) builds each project as far as it can, and a later session,
+where the keys are, continues the reactor's own lifecycle from there through `deploy`, as an uninterrupted
+`mvn deploy` would.
+
+**Where a build stops.** Told `mojoio.defer`, the build stops each project before the first execution, in the
+order Maven runs them, that is one of:
+
+- a goal `mojoio.defer` names;
+- a goal whose effects mojo-io cannot record: Maven's `install:install` and `deploy:deploy`, which may hand what
+  they do to the last project's execution through the session (`installAtEnd`, `deployAtEnd`);
+- an execution that reads what a project that stops has not made by then: a dependency it needs through the phase
+  that project stops at, or a project its configuration names (the dependency plugin's `artifactItems`), whose
+  packaged file it reads.
+
+It is decided before each execution runs, from the model alone; that execution and every one after it, of that
+project, are neither run nor replayed (`[mojo-io] STOP` and `DEFER` in the log). mojo-io does not see what a mojo
+changes outside the project (a static field, the session, a system property in a parallel build), and promises
+nothing of it; a change it sees and cannot replay (a resource directory added, an attachment replaced, the project
+moved) is recorded as incomplete and reported (`mojoio.incomplete`): the result of that build is no result to
+continue from, and a tool continues from the one before it. Once the session ends, each project whose mojos ran
+has the SHA-256 of each file its state names (its main artifact, what it attached, the POM a mojo set) in
+`<build directory>/mojo-io/retained`.
+
+**The continuation.** `-Dmojoio.continue` with the build's own arguments (`mojoio.defer`, `mojoio.omit`, profiles,
+properties, a mapping) and `deploy` is one session of the reactor. Projects that do not move (`mojoio.released`)
+are left out of it, as `-pl '!groupId:artifactId'` leaves them out, and are read from a repository; every other
+project takes part, and deploys, or skips its deploy, as its own configuration says. Before anything runs it
+refuses by name a project whose recorded state is incomplete or cannot be read (`incomplete-state`,
+`state-unreadable`), a file its state names that is not there or holds other bytes than the build left
+(`retained-file`), and a project that runs Maven's deploy, not skipped, and names no repository for its version,
+in its `distributionManagement` or `altDeploymentRepository` (`nowhere-to-deploy`), which Maven's deploy would
+fail only once the rest had run. Then each project's executions are replayed from its recorded state up to where
+it stops, which is where its build stopped or the first execution nothing is recorded of, and from there each
+runs: signing, what packs the signed file, install, deploy. Maven 3.9's and Maven 4's builders build a project whole
+before what depends on it, so what reads a project reads it as it ends. Where the session made a project's files
+otherwise than its build left them (a jar signed in place at `verify`, after what others read of it was made; its
+artifact pointed at another file; a project the build did not build), each execution of the projects that depend on
+it, from the first that reads it on, runs again rather than being replayed, and what reads those in turn is held to
+the same rule. An attachment is replayed with the handler it was
+attached with, and the POM a mojo set (flatten's, shade's dependency-reduced POM) is the project's again, so what
+is deployed is what an uninterrupted deploy deploys. `mojoio.deployed` says what that was: the artifacts Maven's deployer
+says it deployed, whatever plugin asked, not the checksums and repository metadata it sends beside them, and a
+session whose report could not be kept whole fails. The continuation reads nothing of where the build ran: its root
+is the sources, and what the build wrote over them.
+
+Not held: the hashes are of the files the state names; what an execution that runs again in the continuation reads
+besides (the classes a jar packs again) is not checked. An execution that runs again does so over what the build
+left in its directory, and redoes its work as far as its plugin's own check of what is up to date says: a file
+copied with its old time kept (jarsigner's `preserveLastModified`) may not be copied again. A project that reads
+another only through files its configuration names beneath that project's directory, with no dependency on it, is
+given no order by the reactor. On Maven 4, a project that does not move and that the build built at
+the very version it was released at is read from Maven 4's project-local repository, not from a repository. Maven
+4's concurrent builder, which hands a project's executions a step at a time, is refused.
 
 ## Published versions
 

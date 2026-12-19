@@ -75,13 +75,25 @@ import org.apache.maven.project.MavenProject;
  *   <li>{@code mojoio.reactors} (default unset): comma-separated POMs, or directories holding one, of other
  *       reactors of the repository, read from the reactor's root as the directories are, and read as written
  *       beside this one before the build, so that the directories map what they provide too.</li>
+ *   <li>{@code mojoio.defer} (default unset): comma-separated {@code groupId:artifactId:goal}, goals that need
+ *       what the build is not given (a key). Given, even empty, the build stops each project before the first execution
+ *       of one of them, of a goal whose effects cannot be recorded, or that reads what a project that stops has
+ *       not made ({@link Stops}).</li>
+ *   <li>{@code mojoio.continue} (default unset): {@code true} continues the reactor from what earlier builds
+ *       recorded: each project's recorded executions are replayed, and its lifecycle runs from where it stopped
+ *       ({@link Continuation}).</li>
+ *   <li>{@code mojoio.deployed} (default unset): a directory the files Maven deploys in the session are copied
+ *       to, with a report of them ({@link DeployedFiles}).</li>
+ *   <li>{@code mojoio.incomplete} (default unset): where the executions whose state was recorded incomplete in
+ *       the session are reported.</li>
  * </ul>
  */
 public record MojoIoConfig(List<Path> describe, Resolve resolve, Set<String> only, String from, Set<String> omit,
                            Map<String, Path> artifacts, Path artifactExpect, String releaseVersion,
                            Set<String> releaseUnserved, Path releaseArtifact, Path releasePom,
                            Map<Path, String> versions, Map<Path, String> released, Map<String, String> versionsOf,
-                           List<Path> reactors) {
+                           List<Path> reactors, Set<String> defer, boolean deferring, boolean continues,
+                           Path deployed, Path incomplete) {
 
     /** Whether the session maps a release's versions ({@link VersionMapping}): told any mapping at all. */
     public boolean maps() {
@@ -89,7 +101,7 @@ public record MojoIoConfig(List<Path> describe, Resolve resolve, Set<String> onl
     }
 
     /** What a description resolves. */
-    public enum Resolve { NONE, DEPENDENCIES, BUILD }
+    public enum Resolve { NONE, DEPENDENCIES, BUILD, DEPLOY }
 
     /** Whether {@code project}'s mojos should run (see {@code mojoio.only}). */
     public boolean runs(MavenProject project) {
@@ -100,6 +112,16 @@ public record MojoIoConfig(List<Path> describe, Resolve resolve, Set<String> onl
     /** Whether the build describes the reactor and builds nothing. */
     public boolean describes() {
         return !describe.isEmpty();
+    }
+
+    /** Whether an execution of {@code groupId:artifactId:goal} needs what the build is not given ({@code mojoio.defer}). */
+    public boolean defers(String groupId, String artifactId, String goal) {
+        return defer.contains(groupId + ":" + artifactId + ":" + goal);
+    }
+
+    /** Whether a project stops anywhere in this session ({@link Stops}): told what it defers, or continuing. */
+    public boolean stops() {
+        return deferring || continues;
     }
 
     /** Whether an execution of {@code groupId:artifactId:goal} is left out ({@code mojoio.omit}). */
@@ -142,7 +164,12 @@ public record MojoIoConfig(List<Path> describe, Resolve resolve, Set<String> onl
                 directories(reactor, "mojoio.released", get(user, system, "mojoio.released", "")),
                 coordinates(get(user, system, "mojoio.versions.of", "")),
                 list(get(user, system, "mojoio.reactors", "")).stream()
-                        .map(f -> reactor.resolve(f).toAbsolutePath().normalize()).toList());
+                        .map(f -> reactor.resolve(f).toAbsolutePath().normalize()).toList(),
+                goals("mojoio.defer", get(user, system, "mojoio.defer", "")),
+                raw(user, system, "mojoio.defer") != null,
+                flag("mojoio.continue", raw(user, system, "mojoio.continue")),
+                path(base, get(user, system, "mojoio.deployed", null)),
+                path(base, get(user, system, "mojoio.incomplete", null)));
     }
 
     /** {@code directory=version}, comma-separated, each directory read from {@code base}. */
@@ -162,6 +189,33 @@ public record MojoIoConfig(List<Path> describe, Resolve resolve, Set<String> onl
             }
         }
         return out;
+    }
+
+    /** {@code groupId:artifactId:goal}, comma-separated. */
+    private static Set<String> goals(String option, String list) {
+        Set<String> out = new TreeSet<>();
+        for (String entry : list(list)) {
+            String[] parts = entry.split(":", -1);
+            if (parts.length != 3 || Arrays.stream(parts).anyMatch(String::isBlank)) {
+                throw new Resolution.Refused("unknown-option", option + " names a goal by what is no groupId:artifactId:goal.");
+            }
+            out.add(entry);
+        }
+        return out;
+    }
+
+    /**
+     * A switch: set with no value ({@code -Dmojoio.continue}, which Maven 3.9 reads as {@code true} and Maven 4 as
+     * nothing) or {@code true}; unset or {@code false}, off.
+     */
+    private static boolean flag(String option, String value) {
+        if (value == null || value.trim().equalsIgnoreCase("false")) {
+            return false;
+        }
+        if (!value.isBlank() && !value.trim().equalsIgnoreCase("true")) {
+            throw new Resolution.Refused("unknown-option", option + " is true or false.");
+        }
+        return true;
     }
 
     /** {@code groupId:artifactId:version=version}, comma-separated, keyed by {@code groupId:artifactId:version}. */
@@ -196,7 +250,8 @@ public record MojoIoConfig(List<Path> describe, Resolve resolve, Set<String> onl
         return switch (value.toLowerCase(Locale.ROOT)) {
             case "dependencies" -> Resolve.DEPENDENCIES;
             case "build" -> Resolve.BUILD;
-            default -> throw new Resolution.Refused("unknown-option", "mojoio.resolve is dependencies or build.");
+            case "deploy" -> Resolve.DEPLOY;
+            default -> throw new Resolution.Refused("unknown-option", "mojoio.resolve is dependencies, build or deploy.");
         };
     }
 
@@ -229,6 +284,11 @@ public record MojoIoConfig(List<Path> describe, Resolve resolve, Set<String> onl
 
     private static Path path(Path base, String file) {
         return file == null ? null : base.resolve(file).toAbsolutePath().normalize();
+    }
+
+    private static String raw(Properties user, Properties system, String name) {
+        String v = user.getProperty(name);
+        return v != null ? v : system.getProperty(name);
     }
 
     private static String get(Properties user, Properties system, String name, String def) {

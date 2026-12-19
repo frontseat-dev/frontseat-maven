@@ -1,0 +1,96 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>com.example.continuation</groupId>
+    <artifactId>parent</artifactId>
+    <version>${revision}</version>
+  </parent>
+  <artifactId>lib</artifactId>
+
+  <build>
+    <plugins>
+      <plugin>
+        <!-- jar, not jar-no-fork: it forks a lifecycle to generate-sources, which runs within it. -->
+        <artifactId>maven-source-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>sources</id>
+            <goals><goal>jar</goal></goals>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
+  </build>
+
+  <profiles>
+    <!-- A goal whose change of the project mojo-io sees and cannot replay: it adds a resource directory. -->
+    <profile>
+      <id>incomplete</id>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.codehaus.mojo</groupId>
+            <artifactId>build-helper-maven-plugin</artifactId>
+            <executions>
+              <execution>
+                <id>more-resources</id>
+                <phase>prepare-package</phase>
+                <goals><goal>add-resource</goal></goals>
+                <configuration>
+                  <resources><resource><directory>src/more</directory></resource></resources>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+    <!--
+      An artifact attached with a handler of its own, which no component of Maven's registers for its type: the
+      file is said with the extension the handler gives it, not the type.
+    -->
+    <profile>
+      <id>handler</id>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.codehaus.gmavenplus</groupId>
+            <artifactId>gmavenplus-plugin</artifactId>
+            <dependencies>
+              <dependency>
+                <groupId>org.apache.groovy</groupId>
+                <artifactId>groovy</artifactId>
+                <version>4.0.24</version>
+                <scope>runtime</scope>
+              </dependency>
+            </dependencies>
+            <executions>
+              <execution>
+                <id>native</id>
+                <phase>package</phase>
+                <goals><goal>execute</goal></goals>
+                <configuration>
+                  <scripts>
+                    <script><![CDATA[
+                      def file = new File(project.build.directory, 'lib-native.so')
+                      file.bytes = 'native code'.getBytes('UTF-8')
+                      def handler = new org.apache.maven.artifact.handler.DefaultArtifactHandler('native-library')
+                      handler.extension = 'so'
+                      handler.language = 'c'
+                      handler.addedToClasspath = false
+                      def artifact = new org.apache.maven.artifact.DefaultArtifact(project.groupId, project.artifactId,
+                              project.version, null, 'native-library', 'linux', handler)
+                      artifact.file = file
+                      project.addAttachedArtifact(artifact)
+                    ]]></script>
+                  </scripts>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+  </profiles>
+</project>

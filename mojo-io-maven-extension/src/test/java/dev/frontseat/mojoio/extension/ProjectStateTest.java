@@ -34,7 +34,7 @@ class ProjectStateTest {
         assertEquals(List.of(new StateChange("systemProperty", name, "@@BASEDIR@@/target/port.txt")), diff);
 
         System.clearProperty(name);
-        ProjectState.apply(diff, project, n, null);
+        ProjectState.apply(diff, project, n);
         assertEquals("/work/p/target/port.txt", System.getProperty(name));
         assertTrue(ProjectState.holds(diff.get(0), project, n));
         System.clearProperty(name);
@@ -58,7 +58,6 @@ class ProjectStateTest {
         ProjectState before = ProjectState.capture(project, false);
         project.setContextValue("plain", "/work/p/target/x");
         owner.setContextValue("DeclarativeServicesMojoHeader", "OSGI-INF/a.xml");
-        owner.setContextValue("someObject", new Object()); // not text: not recorded
         List<StateChange> diff = before.diff(ProjectState.capture(project, false), n);
         String nested = "@" + ContextOwner.class.getName() + "#DeclarativeServicesMojoHeader";
         assertEquals(List.of(
@@ -69,10 +68,88 @@ class ProjectStateTest {
         MavenProject replayed = project();
         ContextOwner other = new ContextOwner();
         replayed.setContextValue("tycho.reactor-project.67890", other);
-        ProjectState.apply(diff, replayed, n, null);
+        ProjectState.apply(diff, replayed, n);
         assertEquals("/work/p/target/x", replayed.getContextValue("plain"));
         assertEquals("OSGI-INF/a.xml", other.context.get("DeclarativeServicesMojoHeader"));
         assertTrue(diff.stream().allMatch(r -> ProjectState.holds(r, replayed, n)));
+    }
+
+    /**
+     * An attachment made with a handler of its own is replayed with that handler's facts, not with what its type
+     * would be looked up as: its extension among them.
+     */
+    @Test
+    void anAttachmentIsReplayedWithTheHandlerItWasAttachedWith() throws Exception {
+        MavenProject project = project();
+        project.setGroupId("g");
+        project.setArtifactId("a");
+        project.setVersion("1");
+        ProjectState before = ProjectState.capture(project, false);
+        org.apache.maven.artifact.handler.DefaultArtifactHandler handler =
+                new org.apache.maven.artifact.handler.DefaultArtifactHandler("native-library");
+        handler.setExtension("so");
+        handler.setLanguage("c");
+        org.apache.maven.artifact.Artifact attached = new org.apache.maven.artifact.DefaultArtifact("g", "a", "1", null,
+                "native-library", "linux", handler);
+        attached.setFile(new File("/work/p/target/a.so"));
+        project.addAttachedArtifact(attached);
+        List<StateChange> diff = before.diff(ProjectState.capture(project, false), n);
+        assertEquals(1, diff.size(), diff.toString());
+        assertEquals("type=native-library&classifier=linux&extension=so&directory=native-librarys&packaging=native-library"
+                + "&language=c&addedToClasspath=false"
+                + "&includesDependencies=false", diff.get(0).name());
+
+        MavenProject replayed = project();
+        replayed.setGroupId("g");
+        replayed.setArtifactId("a");
+        replayed.setVersion("1");
+        ProjectState.apply(diff, replayed, n);
+        org.apache.maven.artifact.Artifact again = replayed.getAttachedArtifacts().get(0);
+        assertEquals("so", again.getArtifactHandler().getExtension());
+        assertEquals("linux", again.getClassifier());
+        assertEquals("native-library", again.getType());
+        assertEquals(new File("/work/p/target/a.so"), again.getFile());
+        assertTrue(ProjectState.holds(diff.get(0), replayed, n));
+    }
+
+    /**
+     * The POM file a mojo set is replayed: flatten's, beside the POM; shade's dependency-reduced POM, which
+     * MavenProject.setFile makes the project's directory move with, moved so again.
+     */
+    @Test
+    void thePomFileAMojoSetIsReplayedAndAMovedProjectIsNot() throws Exception {
+        MavenProject project = project();
+        ProjectState before = ProjectState.capture(project, false);
+        project.setPomFile(new File("/work/p/.flattened-pom.xml"));
+        List<StateChange> diff = before.diff(ProjectState.capture(project, false), n);
+        assertEquals(List.of(new StateChange("pomFile", "", "@@BASEDIR@@/.flattened-pom.xml")), diff);
+        MavenProject replayed = project();
+        ProjectState.apply(diff, replayed, n);
+        assertEquals(new File("/work/p/.flattened-pom.xml"), replayed.getFile());
+        assertEquals(new File("/work/p"), replayed.getBasedir());
+
+        ProjectState unmoved = ProjectState.capture(project, false);
+        project.setFile(new File("/work/p/target/dependency-reduced-pom.xml"));
+        List<StateChange> moved = unmoved.diff(ProjectState.capture(project, false), n);
+        assertEquals(List.of(new StateChange("pomFile", "directory", "@@BASEDIR@@/target/dependency-reduced-pom.xml")),
+                moved);
+        MavenProject again = project();
+        ProjectState.apply(moved, again, n);
+        assertEquals(new File("/work/p/target"), again.getBasedir());
+        assertTrue(ProjectState.holds(moved.get(0), again, n));
+    }
+
+    /** A context value that is no text, which replay cannot make again, makes the state incomplete. */
+    @Test
+    void aContextObjectMakesTheStateIncomplete() {
+        MavenProject project = project();
+        ContextOwner owner = new ContextOwner();
+        project.setContextValue("tycho.reactor-project.12345", owner);
+        ProjectState before = ProjectState.capture(project, false);
+        owner.setContextValue("someObject", new Object());
+        NotCacheableException incomplete = org.junit.jupiter.api.Assertions.assertThrows(NotCacheableException.class,
+                () -> before.diff(ProjectState.capture(project, false), n));
+        assertTrue(incomplete.getMessage().startsWith("execution set context value @"), incomplete.getMessage());
     }
 
     @Test

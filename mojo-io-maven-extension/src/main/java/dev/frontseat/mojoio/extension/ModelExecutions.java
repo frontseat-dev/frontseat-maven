@@ -25,7 +25,8 @@ import org.codehaus.plexus.util.xml.Xpp3Dom;
  * configured as Maven configures one it plans ({@code DefaultLifecycleExecutionPlanCalculator}: the
  * project's configuration of it, merged with its descriptor's defaults). A plugin the reactor builds is
  * never read; an execution the model gives no phase is placed by its plugin's descriptor; one bound to a
- * phase after {@code verify}, to {@code none} or to no phase at all is left out. What a fork names and the
+ * phase after {@code verify} (after {@code deploy}, for a fetch of what continues a build), to {@code none} or
+ * to no phase at all is left out. What a fork names and the
  * model does not is not walked.
  */
 @Named
@@ -43,8 +44,16 @@ public class ModelExecutions {
         this.configurators = configurators;
     }
 
-    /** The executions of {@code project} a fetch walks, in the model's order. */
+    /** The executions of {@code project} a fetch walks, in the model's order, through {@code verify}. */
     List<MojoExecution> of(MavenSession session, MavenProject project) {
+        return of(session, project, LAST);
+    }
+
+    /**
+     * The executions of {@code project} a fetch walks, in the model's order, through {@code last}: {@code verify}
+     * for a build, {@code deploy} for what continues it.
+     */
+    List<MojoExecution> of(MavenSession session, MavenProject project, String last) {
         List<MojoExecution> out = new ArrayList<>();
         for (Plugin plugin : project.getBuildPlugins()) {
             String ga = plugin.getGroupId() + ":" + plugin.getArtifactId();
@@ -65,7 +74,7 @@ public class ModelExecutions {
                     String phase = execution.getPhase() == null || execution.getPhase().isBlank()
                             ? descriptor.getPhase() : execution.getPhase().trim();
                     int at = Model.index(phase);
-                    if (at < 0 || at > Model.index(LAST)) {
+                    if (at < 0 || at > Model.index(last)) {
                         continue;
                     }
                     m.setLifecyclePhase(phase);

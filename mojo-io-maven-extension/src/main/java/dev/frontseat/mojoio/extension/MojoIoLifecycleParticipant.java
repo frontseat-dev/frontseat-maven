@@ -45,6 +45,10 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
     private final TestReport testReport;
     private final FetchSession fetch;
     private final ProjectBuilder projectBuilder;
+    private final ModelExecutions executions;
+    /** The projects of this session's reactor that do not move, which a continuation leaves out. */
+    private volatile java.util.List<VersionMapping.Project> released = java.util.List.of();
+    private final DeployedFiles deployed;
     /** Maven 3.9's interpolator, taken only on Maven 3.9. */
     private final javax.inject.Provider<org.apache.maven.model.interpolation.ModelInterpolator> interpolator;
 
@@ -112,8 +116,11 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
                                       PluginPrefixResolver prefixes, MojoDescriptorCreator mojos,
                                       RuntimeInformation runtime, TestReport testReport, FetchSession fetch,
                                       ProjectBuilder projectBuilder,
-                                      javax.inject.Provider<org.apache.maven.model.interpolation.ModelInterpolator> interpolator) {
+                                      javax.inject.Provider<org.apache.maven.model.interpolation.ModelInterpolator> interpolator,
+                                      ModelExecutions executions, DeployedFiles deployed) {
         this.projectBuilder = projectBuilder;
+        this.executions = executions;
+        this.deployed = deployed;
         this.interpolator = interpolator;
         this.handed = handed;
         this.fetch = fetch;
@@ -132,9 +139,11 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
     @Override
     public void afterSessionStart(MavenSession session) throws MavenExecutionException {
         MojoIoConfig config;
+        released = java.util.List.of();
         VersionMapping.clear();
         try {
             config = MojoIoConfig.from(session);
+            Continuation.options(config, session.getRequest().getBuilderId());
             handed.use(config.artifacts());
             if (config.maps() && System.getProperty("mvnd.id") != null
                     && !"true".equals(session.getUserProperties().getProperty("mvnd.noModelCache",
@@ -144,7 +153,14 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
                         + "Map versions with -Dmvnd.noModelCache=true.");
             }
             if (config.maps()) {
-                VersionMapping.use(asWritten(session, config));
+                java.util.List<VersionMapping.Project> reactor = new java.util.ArrayList<>();
+                VersionMapping.use(asWritten(session, config, reactor));
+                released = config.continues()
+                        ? VersionMapping.released(reactor, real(config.versions()), real(config.released()))
+                        : java.util.List.of();
+                if (runtime.getMavenVersion().startsWith("3.")) {
+                    Continuation.exclude(session, released, true);
+                }
             }
         } catch (Resolution.Refused e) {
             throw new MavenExecutionException(e.getMessage(), (java.io.File) null);
@@ -163,7 +179,8 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
      * own, before Maven reads them for the build; what each project is and evaluates its expressions to
      * decides the places of each POM.
      */
-    private VersionMapping asWritten(MavenSession session, MojoIoConfig config) throws MavenExecutionException {
+    private VersionMapping asWritten(MavenSession session, MojoIoConfig config,
+                                     java.util.List<VersionMapping.Project> reactor) throws MavenExecutionException {
         java.io.File top = session.getRequest().getPom();
         if (top == null) {
             throw new MavenExecutionException(new Resolution.Refused("version-mapping", "versions are mapped in a "
@@ -174,7 +191,7 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
             java.util.Map<java.nio.file.Path, Object> models = new java.util.HashMap<>();
             // Where Maven read each version of each effective model: what a project inherits, and from where.
             java.util.Map<java.nio.file.Path, java.util.List<VersionMapping.Located>> located = new java.util.HashMap<>();
-            java.util.List<VersionMapping.Project> projects = read(session, config, top, models, located);
+            java.util.List<VersionMapping.Project> projects = read(session, config, top, models, located, reactor);
             java.util.Map<java.nio.file.Path, java.util.Map<String, VersionMapping.Read>> facts = new java.util.HashMap<>();
             models.forEach((pom, model) -> facts.put(pom, model instanceof org.apache.maven.model.Model three
                     ? VersionMapping.facts(three) : AsWrittenOnMaven4.facts((org.apache.maven.api.model.Model) model)));
@@ -212,14 +229,15 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
 
     /**
      * The reactor and the other reactors named ({@code mojoio.reactors}) as Maven reads them, each effective model
-     * kept in {@code models} and where Maven read each version of it in {@code located}. Maven 4 reads each root
+     * kept in {@code models} and where Maven read each version of it in {@code located}; the reactor's own projects
+     * in {@code reactor} too. Maven 4 reads each root
      * apart, and answers no import of one from another: each other reactor is read first, and its POMs are handed
      * to the next as they are written.
      */
     private java.util.List<VersionMapping.Project> read(MavenSession session, MojoIoConfig config, java.io.File top,
             java.util.Map<java.nio.file.Path, Object> models,
-            java.util.Map<java.nio.file.Path, java.util.List<VersionMapping.Located>> located)
-            throws ProjectBuildingException {
+            java.util.Map<java.nio.file.Path, java.util.List<VersionMapping.Located>> located,
+            java.util.List<VersionMapping.Project> reactor) throws ProjectBuildingException {
         java.util.List<VersionMapping.Project> projects = new java.util.ArrayList<>();
         java.util.Map<String, java.io.File> written = new java.util.HashMap<>();
         java.util.List<java.io.File> roots = new java.util.ArrayList<>();
@@ -245,6 +263,9 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
                 } else {
                     read.addAll(AsWrittenOnMaven4.read(session, root.toPath(), cast(models), located));
                 }
+            }
+            if (root == roots.get(roots.size() - 1)) {
+                reactor.addAll(read);
             }
             for (VersionMapping.Project project : read) {
                 projects.add(project);
@@ -357,6 +378,9 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
     @Override
     public void afterProjectsRead(MavenSession session) throws MavenExecutionException {
         var config = MojoIoConfig.from(session);
+        if (!runtime.getMavenVersion().startsWith("3.")) {
+            Continuation.exclude(session, released, false);
+        }
         VersionMapping mapping = VersionMapping.current();
         if (mapping != null) {
             java.util.List<MavenProject> all = session.getAllProjects() != null ? session.getAllProjects()
@@ -381,9 +405,25 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
         }
         try {
             ReleaseFiles.unserved(config.releaseUnserved(), config.releaseVersion());
+            if (config.continues()) {
+                Continuation.check(session, executions);
+            }
         } catch (Resolution.Refused e) {
             throw new MavenExecutionException(e.getMessage(),
                     session.getTopLevelProject() == null ? null : session.getTopLevelProject().getFile());
+        }
+        if (config.deployed() != null) {
+            java.util.Map<String, String> directories = new java.util.HashMap<>();
+            java.nio.file.Path root = Describe.root(session);
+            for (MavenProject project : session.getProjects()) {
+                directories.put(project.getGroupId() + ":" + project.getArtifactId(),
+                        root.relativize(project.getBasedir().toPath().toAbsolutePath().normalize()).toString());
+            }
+            try {
+                deployed.start(config.deployed(), directories);
+            } catch (Resolution.Refused e) {
+                throw new MavenExecutionException(e.getMessage(), (java.io.File) null);
+            }
         }
         if (config.resolve() == MojoIoConfig.Resolve.NONE) {
             return;
@@ -425,6 +465,17 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
         handed.clear();
         MojoIoConfig config = MojoIoConfig.from(session);
         boolean failed = session.getResult() != null && session.getResult().hasExceptions();
+        try {
+            deployed.finish();
+            if (!config.describes()) {
+                stopped(session, config, failed);
+            }
+        } catch (RuntimeException | MavenExecutionException e) {
+            fetch.finish(session.getResult(), false);
+            testReport.finish(session, false);
+            throw e instanceof MavenExecutionException m ? m
+                    : new MavenExecutionException("[mojo-io] " + e.getMessage(), e);
+        }
         fetch.finish(session.getResult(), !failed);
         if (config.describes()) {
             return;
@@ -440,6 +491,50 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
             throw failure;
         }
         testReport.finish(session, !failed);
+    }
+
+    /**
+     * What a build that stops leaves for the session that continues it, where it passed: for each project whose
+     * mojos ran, the hash of each file its state names ({@link Retained}); and, where asked ({@code mojoio.incomplete}), the
+     * executions whose state was recorded incomplete, which a tool does not continue from.
+     */
+    private void stopped(MavenSession session, MojoIoConfig config, boolean failed) throws MavenExecutionException {
+        try {
+            // A build that failed is no result to continue from: it leaves no hashes, and what it left is refused.
+            if (config.stops() && !config.continues() && session.getProjects() != null) {
+                for (MavenProject project : session.getProjects()) {
+                    if (!config.runs(project) || !strategy.started(session, project)) {
+                        continue;
+                    }
+                    if (failed) {
+                        java.nio.file.Files.deleteIfExists(Retained.file(project));
+                    } else {
+                        Retained.write(project, MojoIoExecutionStrategy.normalizer(session, project));
+                    }
+                }
+            }
+            if (config.incomplete() != null) {
+                java.util.List<Object> entries = new java.util.ArrayList<>();
+                for (MojoIoExecutionStrategy.Incomplete i : strategy.incomplete(session)) {
+                    java.util.Map<String, Object> entry = new java.util.LinkedHashMap<>();
+                    entry.put("project", i.project());
+                    entry.put("execution", i.execution());
+                    entry.put("phase", i.phase());
+                    entry.put("reason", i.reason());
+                    entries.add(entry);
+                }
+                java.util.Map<String, Object> report = new java.util.LinkedHashMap<>();
+                report.put("format", "mojo-io-incomplete");
+                report.put("version", 1);
+                report.put("incomplete", entries);
+                java.nio.file.Files.createDirectories(config.incomplete().getParent());
+                java.nio.file.Files.writeString(config.incomplete(), dev.frontseat.mojoio.spec.Json.write(report),
+                        java.nio.charset.StandardCharsets.UTF_8);
+            }
+        } catch (java.io.IOException | java.io.UncheckedIOException e) {
+            throw new MavenExecutionException("[mojo-io] what the build leaves for the session that continues it "
+                    + "could not be written: " + e.getMessage(), e);
+        }
     }
 
     /**

@@ -227,6 +227,20 @@ final class VersionMapping {
     }
 
     /**
+     * Of {@code projects}, those that do not move: the deepest of {@code versions} and {@code released} that holds
+     * the POM of each is one of {@code released}, as {@link #learn} decides it.
+     */
+    static List<Project> released(List<Project> projects, Map<Path, String> versions, Map<Path, String> released) {
+        return projects.stream().filter(p -> isReleased(p, versions, released)).toList();
+    }
+
+    private static boolean isReleased(Project project, Map<Path, String> versions, Map<Path, String> released) {
+        Map.Entry<Path, String> moved = deepest(versions, project.pom().getParent());
+        Map.Entry<Path, String> kept = deepest(released, project.pom().getParent());
+        return kept != null && (moved == null || kept.getKey().getNameCount() > moved.getKey().getNameCount());
+    }
+
+    /**
      * Decides the places of every POM of {@code projects}, the reactor as Maven read it as written. A project's
      * directory is mapped by the deepest of {@code versions} and {@code released} that holds its POM: one of
      * {@code versions} moves to that version, and what names it takes it; one of {@code released} does not
@@ -255,10 +269,10 @@ final class VersionMapping {
         Map<String, String> targets = new HashMap<>(of);
         Map<Path, String> moving = new LinkedHashMap<>();
         for (Project project : projects) {
+            boolean isReleased = isReleased(project, versions, released);
             Map.Entry<Path, String> moved = deepest(versions, project.pom().getParent());
-            Map.Entry<Path, String> kept = deepest(released, project.pom().getParent());
-            boolean isReleased = kept != null && (moved == null || kept.getKey().getNameCount() > moved.getKey().getNameCount());
-            String to = isReleased ? kept.getValue() : moved == null ? null : moved.getValue();
+            String to = isReleased ? deepest(released, project.pom().getParent()).getValue()
+                    : moved == null ? null : moved.getValue();
             if (to == null) {
                 continue;
             }
