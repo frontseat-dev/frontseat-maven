@@ -460,7 +460,15 @@ public class MojoIoLifecycleParticipant extends AbstractMavenLifecycleParticipan
 
     @Override
     public void afterSessionEnd(MavenSession session) throws MavenExecutionException {
-        VersionMapping.clear();
+        try {
+            finishSession(session);
+        } finally {
+            // released() reads the mapped project file, even after the last mojo has run.
+            VersionMapping.clear();
+        }
+    }
+
+    private void finishSession(MavenSession session) throws MavenExecutionException {
         StateFiles.reset();
         handed.clear();
         MojoIoConfig config = MojoIoConfig.from(session);
