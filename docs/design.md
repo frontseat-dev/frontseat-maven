@@ -22,9 +22,10 @@ injected.
   passes it every project's list of mojo executions plus a `MojoExecutionRunner` that runs one of
   them. We register `MojoIoExecutionStrategy` with `@Priority(10)`, so it wins over
   `DefaultMojosExecutionStrategy`. `maven-build-cache-extension` uses the same mechanism.
-- **Handing built artifacts**: `HandedArtifacts` is the `ide` workspace reader, which Maven chains
-  after its reactor's own. It answers with the files `mojoio.artifacts` names, so a plugin the reactor
-  builds and uses is loaded from the jar an earlier invocation packaged.
+- **Plugins the reactor builds**: Maven 3 plans every project of the build from its plugins' descriptors
+  before the execution strategy is called. So once the projects are read (`afterProjectsRead`), a task
+  replays the packaged state of the reactor plugins its projects use, and Maven finds their jars in its
+  reactor.
 
 ## Per invocation
 
@@ -35,21 +36,14 @@ injected.
 - **A task** (`-pl <id>,<upstream> -am -Dmojoio.only=<id> [-Dmojoio.from=<phase>] [-Dmojoio.omit=…]
   <phase>`): projects not selected run nothing. The selected project first replays the recorded state
   of its upstream projects and of its own executions that do not run (those bound before
-  `mojoio.from` among them), then each execution runs. `ProjectState` is snapshotted around it, and
-  the diff is written to the execution's state file. What is predicted from the model is checked
-  then: the main artifact's path (`mojoio.artifact.expect`) is said by name where Maven made it
-  elsewhere.
-
-- **A build that stops** (`-Dmojoio.defer=<goals that need a key>`): each project stops before its first
-  execution of such a goal, of a goal whose effects cannot be recorded (Maven's install and deploy, which hand
-  what they do on through the session), or that reads what a project that stops has not made (`Stops`). Decided
-  before each execution, from the model and the executions Maven plans; nothing is discovered late. What the
-  state names is hashed once the session ends (`target/mojo-io/retained`).
-- **A continuation** (`-Dmojoio.continue deploy`): one session of the reactor, the projects that do not move left
-  out. Before anything runs: incomplete or unreadable state, a file that is not what the build left, and a
-  project that would deploy to nowhere are refused by name. Then each project replays its recorded executions up
-  to where it stops and runs from there; what Maven deploys is copied and listed (`mojoio.deployed`, an
-  `EventSpy` of Maven's repository events).
+  `mojoio.from` among them, but for the goals `mojoio.rerun` names), then each execution runs.
+  `ProjectState` is snapshotted around it, and the diff is written to the execution's state file.
+- **A release** (a task of every released project, with `mojoio.versions`, `mojoio.rerun` and
+  `deploy -DaltDeploymentRepository=local::file:<directory>`): projects a tool built and keeps at another
+  version are packed again at the release's. Maven's model has the mapped versions from the start of the
+  session; the state replayed is the kept build's. What cannot be replayed runs again, and a replayed
+  POM that says another version is refused
+  ([Releasing a build kept at another version](../README.md#releasing-a-build-kept-at-another-version)).
 
 ### What the build system owns
 
@@ -96,10 +90,14 @@ are relative to the reactor's directory.
 ### Project state
 
 `ProjectState` captures compile and test source roots, resources, properties, the artifact file,
-attached artifacts, project context values and (in sequential builds) system properties. Replayable
-diffs are: added source roots, property set/remove, the artifact file, newly attached artifacts,
-context values and system properties. Removed source roots, changed resources and replaced
-attachments make the recorded state incomplete instead of being dropped.
+attached artifacts, the POM file, the original model, project context values and (in sequential
+builds) system properties. Replayable diffs are: added source roots, property set/remove, the artifact
+file, newly attached artifacts (with the handler each was attached with), the POM file a mojo set, an
+original model the POM file holds, text context values and system properties. Removed source roots,
+changed resources, replaced attachments, a project moved to another directory, an original model no
+file holds and a text context value removed make the recorded state incomplete instead of being
+dropped: the build that records it logs `[mojo-io] INCOMPLETE`, and it is not replayed. A context value
+that is no text (what Tycho keeps of a project it computed) is not recorded.
 
 **Main risk:** a mojo can change things the diff can't see: static fields, the session.
 

@@ -15,8 +15,7 @@ import org.junit.jupiter.api.Test;
 /**
  * Each project's main artifact, predicted from its model: the extension of its packaging's handler, and
  * where the execution its packaging binds to package writes, as the model configures it. Where the model
- * cannot say it, or the execution leaves no main artifact, the model says none. What is predicted is
- * checked by the run that packages ({@code mojoio.artifact.expect}).
+ * cannot say it, or the execution leaves no main artifact, the model says none.
  */
 class MainArtifactIT {
 
@@ -68,26 +67,6 @@ class MainArtifactIT {
             assertTrue(ModelFile.project(model, project).get("artifact").isNull(),
                     project + ": " + ModelFile.project(model, project).get("artifact"));
         }
-    }
-
-    /**
-     * What a prediction misses is said by the run that packages: a jar named by the time the model was
-     * built, which a later build names otherwise, and a jar that may be written empty (skipIfEmpty), which
-     * is not written where there are no classes. The control: a prediction Maven meets says nothing.
-     */
-    @Test
-    void aPredictionTheRunDoesNotMeetIsSaidByTheRun() throws Exception {
-        MavenBuild build = MavenBuild.checkout(PROJECT, "main-artifact-checked", "a");
-        JsonNode model = ModelFile.describe(build);
-        for (String project : List.of("stamped", "empty", "plain")) {
-            String expected = path(model, project);
-            String id = ModelFile.project(model, project).get("id").asText();
-            MavenBuild.Result run = build.run("-pl", project, "-am", "-Dmojoio.only=" + id,
-                    "-Dmojoio.artifact.expect=" + expected, "package");
-            boolean said = run.log().contains("[mojo-io] ARTIFACT " + id + " was expected at " + build.dir().resolve(expected));
-            assertEquals(!project.equals("plain"), said, project + "\n" + run.log());
-        }
-        assertEquals(List.of(), jars(build.dir().resolve("empty")));
     }
 
     /**

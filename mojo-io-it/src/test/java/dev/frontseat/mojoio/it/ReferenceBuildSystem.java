@@ -21,7 +21,7 @@ import java.util.stream.Stream;
  * A minimal, Nx-shaped build system that caches Maven work using nothing but mojo-io's public contract:
  * the model ({@code mojo-io-model} v1, {@code -b mojoio-describe}), the state files Maven leaves, and
  * running one stage of one project with
- * {@code -pl <id,upstream…> -am -Dmojoio.only=<id> [-Dmojoio.from=<phase>] [-Dmojoio.artifacts=…] <phase>}.
+ * {@code -pl <id,upstream…> -am -Dmojoio.only=<id> [-Dmojoio.from=<phase>] <phase>}.
  *
  * <ul>
  *   <li>a project has a task per stage (compile, test, package, verify) that an execution of its model is
@@ -147,15 +147,15 @@ final class ReferenceBuildSystem {
                 Task task = new Task(id + ":" + stage.name(), project, stage, waitsOn);
                 own.add(task);
                 waits.put(task.id(), waitsOn);
-                outcomes.add(run(task, byId, waits, outputs, outputHashes));
+                outcomes.add(run(task, waits, outputs, outputHashes));
             }
             tasksOf.put(id, own);
         }
         return outcomes;
     }
 
-    private Outcome run(Task task, Map<String, JsonNode> byId, Map<String, List<String>> waits,
-                        Map<String, Path> outputs, Map<String, String> outputHashes) throws IOException {
+    private Outcome run(Task task, Map<String, List<String>> waits, Map<String, Path> outputs,
+                        Map<String, String> outputHashes) throws IOException {
         StringBuilder key = new StringBuilder(task.id()).append('|').append(task.stage());
         key.append("|inputs=").append(inputsHash(task.project()));
         for (String w : task.waitsOn()) {
@@ -169,23 +169,13 @@ final class ReferenceBuildSystem {
             Map<Path, String> before = snapshot(sandbox);
             String id = task.project().get("id").asText();
             List<String> projects = new ArrayList<>(List.of(id));
-            List<String> handed = new ArrayList<>();
             for (JsonNode u : task.project().get("upstream")) {
-                String up = u.get("id").asText();
-                projects.add(up);
-                JsonNode artifact = byId.get(up).get("artifact");
-                if (u.get("as").asText().equals("plugin") && artifact != null && !artifact.isNull()) {
-                    handed.add(up + ":" + byId.get(up).get("version").asText() + ":" + artifact.get("extension").asText()
-                            + "=" + sandbox.resolve(artifact.get("path").asText()));
-                }
+                projects.add(u.get("id").asText());
             }
             List<String> args = new ArrayList<>(List.of("-pl", String.join(",", projects), "-am",
                     "-Dmojoio.only=" + id));
             if (task.stage().from() != null) {
                 args.add("-Dmojoio.from=" + task.stage().from());
-            }
-            if (!handed.isEmpty()) {
-                args.add("-Dmojoio.artifacts=" + String.join(",", handed));
             }
             args.add(task.stage().phase());
             MavenBuild.Result result = maven.at(sandbox).runAllowingFailure(args.toArray(String[]::new));

@@ -1,15 +1,19 @@
 package dev.frontseat.mojoio.it;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
  * How a tool runs one stage of one project: from a phase ({@code mojoio.from}), what is bound before it
- * replayed; leaving goals out ({@code mojoio.omit}), as a build that runs no test does; and told where it
- * expects the main artifact ({@code mojoio.artifact.expect}), said by name where Maven made it elsewhere.
+ * replayed, but for the goals named to run again ({@code mojoio.rerun}); and leaving goals out
+ * ({@code mojoio.omit}), as a build that runs no test does.
  */
 class RunOptionsIT {
 
@@ -41,20 +45,51 @@ class RunOptionsIT {
     }
 
     /**
-     * A main artifact Maven made elsewhere than the tool expected is said by name, and the build passes.
-     * The control: expected where Maven makes it, nothing is said.
+     * A goal named to run again runs, and records its state anew, although it is bound before the phase the run starts
+     * from; what else is bound before it is replayed, and a goal bound later, or a run that starts from no phase, runs
+     * as it would. The control: not named, it is replayed. A goal both named and omitted is omitted.
      */
     @Test
-    void aMainArtifactMadeElsewhereThanExpectedIsSaidByName() {
-        MavenBuild build = MavenBuild.checkout(PROJECT, "run-options", "expect");
-        MavenBuild.Result elsewhere = build.run("-pl", LIB, "-am", "-Dmojoio.only=" + LIB, "-DskipTests",
-                "-Dmojoio.artifact.expect=lib-core/target/elsewhere.jar", "package");
-        assertTrue(elsewhere.log().contains("[mojo-io] ARTIFACT " + LIB + " was expected at "
-                + build.dir().resolve("lib-core/target/elsewhere.jar") + ", and Maven made "
-                + build.dir().resolve("lib-core/target/lib-core-1.0.0-SNAPSHOT.jar")), elsewhere.log());
+    void aGoalNamedToRunAgainRunsAlthoughBoundBeforeThePhase() throws Exception {
+        String resources = "org.apache.maven.plugins:maven-resources-plugin:resources";
+        String rerun = "-Dmojoio.rerun=" + resources + ",org.apache.maven.plugins:maven-jar-plugin:jar";
+        String from = "-Dmojoio.from=generate-test-sources";
+        String omit = "-Dmojoio.omit=org.apache.maven.plugins:maven-surefire-plugin:test";
+        MavenBuild build = MavenBuild.checkout(PROJECT, "run-options", "rerun");
 
-        MavenBuild.Result there = build.run("-pl", LIB, "-am", "-Dmojoio.only=" + LIB, "-DskipTests",
-                "-Dmojoio.artifact.expect=lib-core/target/lib-core-1.0.0-SNAPSHOT.jar", "package");
-        assertFalse(there.log().contains("[mojo-io] ARTIFACT"), there.log());
+        MavenBuild.Result whole = lib(build, rerun, "process-classes");
+        assertFalse(whole.log().contains("[mojo-io] RERUN"), whole.log());
+        assertEquals(1, runs(whole, "resources"), whole.log());
+
+        Path state = build.dir().resolve(
+                "lib-core/target/mojo-io/state/maven-resources-plugin-resources-default-resources.state");
+        Files.delete(state);
+        MavenBuild.Result again = lib(build, from, omit, rerun, "package");
+        assertTrue(Files.isRegularFile(state), again.log());
+        assertTrue(again.log().contains("[mojo-io] RERUN maven-resources-plugin:resources@default-resources bound before "
+                + "generate-test-sources: run again (mojoio.rerun)"), again.log());
+        assertEquals(1, runs(again, "resources"), again.log());
+        assertEquals(0, runs(again, "compile"), again.log());
+        assertFalse(again.log().contains("[mojo-io] RERUN maven-jar-plugin"), again.log());
+        assertEquals(1, runs(again, "jar"), again.log());
+
+        MavenBuild.Result control = lib(build, from, omit, "package");
+        assertEquals(0, runs(control, "resources"), control.log());
+
+        MavenBuild.Result omitted = lib(build, from, omit + "," + resources, rerun, "package");
+        assertTrue(omitted.log().contains("[mojo-io] OMIT  maven-resources-plugin:resources@default-resources"),
+                omitted.log());
+        assertEquals(0, runs(omitted, "resources"), omitted.log());
+    }
+
+    private static MavenBuild.Result lib(MavenBuild build, String... args) {
+        List<String> all = new ArrayList<>(List.of("-pl", LIB, "-am", "-Dmojoio.only=" + LIB));
+        all.addAll(List.of(args));
+        return build.run(all.toArray(String[]::new));
+    }
+
+    /** How many executions of {@code goal} Maven ran, by the banner it logs: {@code --- jar:3.4.2:jar (default-jar) @ …}. */
+    private static long runs(MavenBuild.Result result, String goal) {
+        return result.log().lines().filter(l -> l.contains("--- ") && l.contains(":" + goal + " (")).count();
     }
 }

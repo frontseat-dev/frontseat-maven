@@ -111,6 +111,30 @@ final class UpstreamState {
         return limits;
     }
 
+    /**
+     * The plugins built in this reactor that a project of the build uses, as build plugins or their
+     * dependencies, with the reactor projects they depend on, that are not selected themselves. Of every
+     * project, those that run nothing among them: Maven 3 plans them all.
+     */
+    static Set<MavenProject> reactorPlugins(MavenSession session, MojoIoConfig config) {
+        Set<String> used = new HashSet<>();
+        for (MavenProject project : session.getProjects()) {
+            for (org.apache.maven.model.Plugin plugin : project.getBuildPlugins()) {
+                used.add(plugin.getGroupId() + ":" + plugin.getArtifactId());
+                plugin.getDependencies().forEach(d -> used.add(d.getGroupId() + ":" + d.getArtifactId()));
+            }
+        }
+        Set<MavenProject> plugins = new java.util.LinkedHashSet<>();
+        for (MavenProject project : session.getProjects()) {
+            if (used.contains(project.getGroupId() + ":" + project.getArtifactId())) {
+                plugins.addAll(session.getProjectDependencyGraph().getUpstreamProjects(project, true));
+                plugins.add(project);
+            }
+        }
+        plugins.removeIf(config::runs);
+        return plugins;
+    }
+
     /** Every reactor project reachable from {@code project} through dependencies of any scope. */
     static Set<String> reactorDependencies(MavenSession session, MavenProject project) {
         Map<String, MavenProject> reactor = new HashMap<>();

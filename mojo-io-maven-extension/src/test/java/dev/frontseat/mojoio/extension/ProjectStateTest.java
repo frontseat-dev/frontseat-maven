@@ -2,15 +2,20 @@ package dev.frontseat.mojoio.extension;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import dev.frontseat.mojoio.spec.StateChange;
 import java.io.File;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
+import org.apache.maven.lifecycle.LifecycleExecutionException;
 import org.apache.maven.model.Model;
 import org.apache.maven.project.MavenProject;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 class ProjectStateTest {
 
@@ -58,6 +63,7 @@ class ProjectStateTest {
         ProjectState before = ProjectState.capture(project, false);
         project.setContextValue("plain", "/work/p/target/x");
         owner.setContextValue("DeclarativeServicesMojoHeader", "OSGI-INF/a.xml");
+        owner.setContextValue("someObject", new Object()); // not text: not recorded
         List<StateChange> diff = before.diff(ProjectState.capture(project, false), n);
         String nested = "@" + ContextOwner.class.getName() + "#DeclarativeServicesMojoHeader";
         assertEquals(List.of(
@@ -139,19 +145,6 @@ class ProjectStateTest {
         assertTrue(ProjectState.holds(moved.get(0), again, n));
     }
 
-    /** A context value that is no text, which replay cannot make again, makes the state incomplete. */
-    @Test
-    void aContextObjectMakesTheStateIncomplete() {
-        MavenProject project = project();
-        ContextOwner owner = new ContextOwner();
-        project.setContextValue("tycho.reactor-project.12345", owner);
-        ProjectState before = ProjectState.capture(project, false);
-        owner.setContextValue("someObject", new Object());
-        NotCacheableException incomplete = org.junit.jupiter.api.Assertions.assertThrows(NotCacheableException.class,
-                () -> before.diff(ProjectState.capture(project, false), n));
-        assertTrue(incomplete.getMessage().startsWith("execution set context value @"), incomplete.getMessage());
-    }
-
     @Test
     void jvmPropertiesAreNotState() throws Exception {
         MavenProject project = project();
@@ -164,5 +157,36 @@ class ProjectStateTest {
             System.setProperty("java.io.tmpdir", old);
         }
         assertNull(System.getProperty("mojoio.test.none"));
+    }
+
+    /**
+     * The POM a replayed execution set is refused in a mapped task where it says another version than the project is
+     * at, its own or its parent's. One that says the project's version, or an expression, is let through.
+     */
+    @Test
+    void aReplayedPomOfAnotherVersionIsRefusedInAMappedTask(@TempDir Path dir) throws Exception {
+        Model model = new Model();
+        model.setGroupId("g");
+        model.setArtifactId("a");
+        model.setVersion("2.0.0");
+        MavenProject project = new MavenProject(model);
+        String flatten = "org.codehaus.mojo:flatten-maven-plugin:flatten";
+        Map<String, List<StateChange>> replayed = Map.of(flatten + "@flatten",
+                List.of(new StateChange(ProjectState.POM_FILE, "", "@@BASEDIR@@/.flattened-pom.xml")));
+        PathNormalizer here = new PathNormalizer(dir, dir, dir.resolve("m2"));
+        Path pom = dir.resolve(".flattened-pom.xml");
+
+        for (String another : List.of("<version>0.0.0</version>", "<parent><version>0.0.0</version></parent>")) {
+            Files.writeString(pom, "<project>" + another + "</project>");
+            String refused = assertThrows(LifecycleExecutionException.class,
+                    () -> MojoIoExecutionStrategy.pomOfItsVersion(project, replayed, here)).getMessage();
+            assertTrue(refused.startsWith("[mojo-io] REFUSED version-mapping: the POM " + flatten + "@flatten set for "
+                    + "g:a, .flattened-pom.xml, says version 0.0.0, and the project is at 2.0.0"), refused);
+            assertTrue(refused.contains("(-Dmojoio.rerun=" + flatten + ")"), refused);
+        }
+        for (String version : List.of("2.0.0", "${revision}")) {
+            Files.writeString(pom, "<project><version>" + version + "</version></project>");
+            MojoIoExecutionStrategy.pomOfItsVersion(project, replayed, here);
+        }
     }
 }

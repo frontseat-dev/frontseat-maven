@@ -192,11 +192,6 @@
           <artifactId>maven-dependency-plugin</artifactId>
           <version>3.8.1</version>
         </plugin>
-        <plugin>
-          <groupId>org.eclipse.sisu</groupId>
-          <artifactId>sisu-maven-plugin</artifactId>
-          <version>${sisu.version}</version>
-        </plugin>
       </plugins>
     </pluginManagement>
   </build>

@@ -25,9 +25,8 @@ import org.codehaus.plexus.util.xml.Xpp3Dom;
  * configured as Maven configures one it plans ({@code DefaultLifecycleExecutionPlanCalculator}: the
  * project's configuration of it, merged with its descriptor's defaults). A plugin the reactor builds is
  * never read; an execution the model gives no phase is placed by its plugin's descriptor; one bound to a
- * phase after {@code verify} (after {@code deploy}, for a fetch of what continues a build), to {@code none} or
- * to no phase at all is left out. What a fork names and the
- * model does not is not walked.
+ * phase after {@code verify} (after {@code deploy}, for a fetch of a build that ends there), to {@code none} or
+ * to no phase at all is left out. What a fork names and the model does not is not walked.
  */
 @Named
 @Singleton
@@ -51,7 +50,7 @@ public class ModelExecutions {
 
     /**
      * The executions of {@code project} a fetch walks, in the model's order, through {@code last}: {@code verify}
-     * for a build, {@code deploy} for what continues it.
+     * for a build, {@code deploy} for one that ends there.
      */
     List<MojoExecution> of(MavenSession session, MavenProject project, String last) {
         List<MojoExecution> out = new ArrayList<>();

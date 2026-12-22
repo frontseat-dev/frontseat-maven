@@ -7,23 +7,25 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
 
 /**
  * A reactor that builds a Maven plugin and uses it, as an ordinary build plugin of another of its
  * projects: described before the plugin is built, since describing reads no plugin, and built project by
- * project, the consumer handed the plugin's jar ({@code mojoio.artifacts}).
+ * project, the plugin's jar found from its replayed state.
  */
 class ReactorPluginIT {
 
     private static final String PROJECT = "reactor-plugin";
     private static final String PLUGIN = "com.example.inreactor:greeting-maven-plugin";
     private static final String CONSUMER = "com.example.inreactor:consumer";
+    private static final String APP = "com.example.inreactor:app";
 
     /**
-     * The model says the consumer needs the plugin packaged, with nothing built; and a build system that
-     * hands it the plugin's jar builds it stage by stage. The control: Maven, asked for the plan of the
-     * same reactor through the phase the plugin is bound to, with nothing built, cannot read the plugin.
+     * The model says the consumer needs the plugin packaged, with nothing built; and a build system builds it stage by
+     * stage. The control: Maven, asked for the plan of the same reactor through the phase the plugin is bound to, with
+     * nothing built, cannot read the plugin.
      */
     @Test
     void aReactorThatBuildsAPluginItUsesIsDescribedAndBuilt() throws Exception {
@@ -52,39 +54,24 @@ class ReactorPluginIT {
     }
 
     /**
-     * The consumer alone, its plugin packaged by an earlier run, is built where it is handed the plugin's
-     * jar. The control, on Maven 3: not handed it, Maven finds no plugin, since the reactor's own reader
-     * gives a plugin only once it was packaged in the same build, and Maven 3 plans the consumer first.
+     * The consumer alone, its plugin packaged by an earlier run, and then the app alone, which depends on the
+     * consumer and does not use the plugin. Maven 3 plans every project of the reactor before one of them runs, the
+     * consumer for the app too, and finds the plugin only by the jar replayed before it plans.
      */
     @Test
-    void aConsumerIsBuiltWhereItIsHandedThePluginsJar() {
-        MavenBuild build = MavenBuild.checkout(PROJECT, "reactor-plugin-handed", "a");
+    void aProjectIsPlannedWithTheReplayedJarOfAPluginTheReactorBuilds() throws Exception {
+        MavenBuild build = MavenBuild.checkout(PROJECT, "reactor-plugin-replayed", "a");
         build.run("-pl", PLUGIN, "-am", "-Dmojoio.only=" + PLUGIN, "package");
-        assertTrue(Files.isRegularFile(build.dir().resolve("plugin/target/greeting-maven-plugin-1.0.0.jar")));
 
-        // Maven 3 plans the consumer before anything of its reactor is replayed. Maven 4 plans each step as
-        // it comes to it, after the plugin's packaged state is replayed, and finds it in its reactor.
-        if (!System.getProperty("mojoio.it.expectMavenVersion", "").startsWith("4")) {
-            MavenBuild.Result unhanded = build.runAllowingFailure("-pl", CONSUMER + "," + PLUGIN, "-am",
-                    "-Dmojoio.only=" + CONSUMER, "process-classes");
-            assertNotEquals(0, unhanded.exitCode(), unhanded.log());
-            assertTrue(unhanded.log().contains("greeting-maven-plugin"), unhanded.log());
-        }
+        Path greeting = build.dir().resolve("consumer/target/greeting.txt");
+        MavenBuild.Result consumer = build.run("-pl", CONSUMER, "-am", "-Dmojoio.only=" + CONSUMER, "package");
+        assertEquals("Hello, consumer!", Files.readString(greeting).trim(), "the plugin ran in the consumer");
+        assertFalse(consumer.log().contains(":descriptor ("), "the plugin is not built again:\n" + consumer.log());
+        Files.delete(greeting);
 
-        build.run("-pl", CONSUMER + "," + PLUGIN, "-am", "-Dmojoio.only=" + CONSUMER,
-                "-Dmojoio.artifacts=" + PLUGIN + ":1.0.0=plugin/target/greeting-maven-plugin-1.0.0.jar", "process-classes");
-        assertTrue(Files.isRegularFile(build.dir().resolve("consumer/target/greeting.txt")));
-    }
-
-    /** An artifact handed by a path that is no file is refused by name, before any project is read. */
-    @Test
-    void anArtifactHandedByAPathThatIsNoFileIsRefusedByName() {
-        MavenBuild build = MavenBuild.checkout(PROJECT, "reactor-plugin-missing", "a");
-        MavenBuild.Result refused = build.runAllowingFailure("-pl", CONSUMER + "," + PLUGIN, "-am",
-                "-Dmojoio.only=" + CONSUMER,
-                "-Dmojoio.artifacts=" + PLUGIN + ":1.0.0=plugin/target/greeting-maven-plugin-1.0.0.jar", "process-classes");
-        assertNotEquals(0, refused.exitCode(), refused.log());
-        assertTrue(refused.log().contains("[mojo-io] REFUSED artifact-not-handed: mojoio.artifacts hands"), refused.log());
-        assertFalse(Files.exists(build.dir().resolve("consumer/target")), refused.log());
+        MavenBuild.Result app = build.run("-pl", APP, "-am", "-Dmojoio.only=" + APP, "process-classes");
+        assertTrue(Files.isRegularFile(build.dir().resolve("app/target/classes/sample/app/App.class")), "the app is built");
+        assertFalse(Files.exists(greeting), "the consumer is only planned: its plugin does not run");
+        assertFalse(app.log().contains(":descriptor ("), "the plugin is not built again:\n" + app.log());
     }
 }

@@ -28,7 +28,9 @@ import org.apache.maven.project.MavenProject;
  *       {@code build} resolves, besides, every artifact an offline build up to {@code verify} reads: each
  *       external build plugin bound up to {@code verify}, what a project adds to a reactor plugin, the
  *       compiler's annotation processors, the providers Surefire and Failsafe pick, and what Tycho reads of
- *       p2. Either refuses by name a version that floats (a range, {@code LATEST} or {@code RELEASE}), a
+ *       p2; {@code deploy} resolves what {@code build} does, and each external build plugin bound after
+ *       {@code verify} through {@code deploy} (Maven's install and deploy among them), for a build that ends
+ *       there. Each refuses by name a version that floats (a range, {@code LATEST} or {@code RELEASE}), a
  *       SNAPSHOT from outside the reactor and a plugin with no version, which no fetch can hold.</li>
  *   <li>{@code mojoio.only} (default unset): comma-separated project ids ({@code groupId:artifactId} or
  *       {@code artifactId}). Other projects in the reactor replay their state but run no mojos, so
@@ -39,28 +41,12 @@ import org.apache.maven.project.MavenProject;
  *       replayed, as an earlier run of the project left it.</li>
  *   <li>{@code mojoio.omit} (default unset): comma-separated {@code groupId:artifactId:goal}; executions of
  *       those goals are not run (a build that runs no test leaves out the goals that run them).</li>
- *   <li>{@code mojoio.artifacts} (default unset): comma-separated
- *       {@code groupId:artifactId:version[:extension[:classifier]]=path}: built reactor artifacts by path,
- *       which Maven is answered with ({@link HandedArtifacts}) where its reactor has none, as for a plugin the
- *       reactor builds and an earlier run packaged. Each path must exist.</li>
- *   <li>{@code mojoio.artifact.expect} (default unset): where a tool expects the main artifact of the one
- *       project whose mojos run; once the build has passed, mojo-io says by name where Maven made it
- *       elsewhere, and fails nothing.</li>
+ *   <li>{@code mojoio.rerun} (default unset): comma-separated {@code groupId:artifactId:goal}; executions of
+ *       those goals bound before {@code mojoio.from} are run and recorded anew, not replayed: what they write of
+ *       the project's version (a flattened POM, build information) is written at the versions of this build
+ *       ({@code mojoio.versions}).</li>
  *   <li>{@code mojoio.testReport} (default unset): where the run's test report is written
  *       ({@link TestReport}).</li>
- *   <li>{@code mojoio.release.version} (default unset): the version a release builds at. A project whose
- *       mojos run ({@code mojoio.only}) and whose own version is another is refused by name before anything
- *       runs ({@link ReleaseVersion}); {@code 0.0.0-dev}, what a build that is no release is given, checks
- *       nothing.</li>
- *   <li>{@code mojoio.release.unserved} (default unset): comma-separated project ids
- *       ({@code groupId:artifactId}) a tool does not release. Told a release's version, other than
- *       {@code 0.0.0-dev}, the build is refused by name before anything runs ({@link ReleaseFiles#unserved}).</li>
- *   <li>{@code mojoio.release.artifact} (default unset): where the main artifact of the one project whose
- *       mojos run is copied once the build has passed ({@link ReleaseFiles}); refused by name where Maven made
- *       no main artifact file.</li>
- *   <li>{@code mojoio.release.pom} (default unset): where that project's POM is written once the build has
- *       passed, with the version Maven built it at in place of what Maven's CI-friendly properties say
- *       ({@link ReleaseFiles#pom}).</li>
  *   <li>{@code mojoio.versions} (default unset): comma-separated {@code directory=version}: each project whose
  *       POM the directory holds (the deepest named, of these and {@code mojoio.released}) is set to that
  *       version, and every place of the reactor's POMs that names it at its present version, as Maven
@@ -75,25 +61,11 @@ import org.apache.maven.project.MavenProject;
  *   <li>{@code mojoio.reactors} (default unset): comma-separated POMs, or directories holding one, of other
  *       reactors of the repository, read from the reactor's root as the directories are, and read as written
  *       beside this one before the build, so that the directories map what they provide too.</li>
- *   <li>{@code mojoio.defer} (default unset): comma-separated {@code groupId:artifactId:goal}, goals that need
- *       what the build is not given (a key). Given, even empty, the build stops each project before the first execution
- *       of one of them, of a goal whose effects cannot be recorded, or that reads what a project that stops has
- *       not made ({@link Stops}).</li>
- *   <li>{@code mojoio.continue} (default unset): {@code true} continues the reactor from what earlier builds
- *       recorded: each project's recorded executions are replayed, and its lifecycle runs from where it stopped
- *       ({@link Continuation}).</li>
- *   <li>{@code mojoio.deployed} (default unset): a directory the files Maven deploys in the session are copied
- *       to, with a report of them ({@link DeployedFiles}).</li>
- *   <li>{@code mojoio.incomplete} (default unset): where the executions whose state was recorded incomplete in
- *       the session are reported.</li>
  * </ul>
  */
 public record MojoIoConfig(List<Path> describe, Resolve resolve, Set<String> only, String from, Set<String> omit,
-                           Map<String, Path> artifacts, Path artifactExpect, String releaseVersion,
-                           Set<String> releaseUnserved, Path releaseArtifact, Path releasePom,
-                           Map<Path, String> versions, Map<Path, String> released, Map<String, String> versionsOf,
-                           List<Path> reactors, Set<String> defer, boolean deferring, boolean continues,
-                           Path deployed, Path incomplete) {
+                           Set<String> rerun, Map<Path, String> versions, Map<Path, String> released,
+                           Map<String, String> versionsOf, List<Path> reactors) {
 
     /** Whether the session maps a release's versions ({@link VersionMapping}): told any mapping at all. */
     public boolean maps() {
@@ -114,19 +86,14 @@ public record MojoIoConfig(List<Path> describe, Resolve resolve, Set<String> onl
         return !describe.isEmpty();
     }
 
-    /** Whether an execution of {@code groupId:artifactId:goal} needs what the build is not given ({@code mojoio.defer}). */
-    public boolean defers(String groupId, String artifactId, String goal) {
-        return defer.contains(groupId + ":" + artifactId + ":" + goal);
-    }
-
-    /** Whether a project stops anywhere in this session ({@link Stops}): told what it defers, or continuing. */
-    public boolean stops() {
-        return deferring || continues;
-    }
-
     /** Whether an execution of {@code groupId:artifactId:goal} is left out ({@code mojoio.omit}). */
     public boolean omits(String groupId, String artifactId, String goal) {
         return omit.contains(groupId + ":" + artifactId + ":" + goal);
+    }
+
+    /** Whether an execution of {@code groupId:artifactId:goal} is run again ({@code mojoio.rerun}). */
+    public boolean reruns(String groupId, String artifactId, String goal) {
+        return rerun.contains(groupId + ":" + artifactId + ":" + goal);
     }
 
     public static MojoIoConfig from(MavenSession session) {
@@ -154,22 +121,12 @@ public record MojoIoConfig(List<Path> describe, Resolve resolve, Set<String> onl
                 new TreeSet<>(list(get(user, system, "mojoio.only", ""))),
                 get(user, system, "mojoio.from", null),
                 new TreeSet<>(list(get(user, system, "mojoio.omit", ""))),
-                artifacts(base, get(user, system, "mojoio.artifacts", "")),
-                path(base, get(user, system, "mojoio.artifact.expect", null)),
-                get(user, system, "mojoio.release.version", null),
-                new TreeSet<>(list(get(user, system, "mojoio.release.unserved", ""))),
-                path(base, get(user, system, "mojoio.release.artifact", null)),
-                path(base, get(user, system, "mojoio.release.pom", null)),
+                goals(get(user, system, "mojoio.rerun", "")),
                 directories(reactor, "mojoio.versions", get(user, system, "mojoio.versions", "")),
                 directories(reactor, "mojoio.released", get(user, system, "mojoio.released", "")),
                 coordinates(get(user, system, "mojoio.versions.of", "")),
                 list(get(user, system, "mojoio.reactors", "")).stream()
-                        .map(f -> reactor.resolve(f).toAbsolutePath().normalize()).toList(),
-                goals("mojoio.defer", get(user, system, "mojoio.defer", "")),
-                raw(user, system, "mojoio.defer") != null,
-                flag("mojoio.continue", raw(user, system, "mojoio.continue")),
-                path(base, get(user, system, "mojoio.deployed", null)),
-                path(base, get(user, system, "mojoio.incomplete", null)));
+                        .map(f -> reactor.resolve(f).toAbsolutePath().normalize()).toList());
     }
 
     /** {@code directory=version}, comma-separated, each directory read from {@code base}. */
@@ -192,30 +149,17 @@ public record MojoIoConfig(List<Path> describe, Resolve resolve, Set<String> onl
     }
 
     /** {@code groupId:artifactId:goal}, comma-separated. */
-    private static Set<String> goals(String option, String list) {
+    private static Set<String> goals(String list) {
         Set<String> out = new TreeSet<>();
         for (String entry : list(list)) {
             String[] parts = entry.split(":", -1);
             if (parts.length != 3 || Arrays.stream(parts).anyMatch(String::isBlank)) {
-                throw new Resolution.Refused("unknown-option", option + " names a goal by what is no groupId:artifactId:goal.");
+                throw new Resolution.Refused("unknown-option", "mojoio.rerun names a goal by what is no "
+                        + "groupId:artifactId:goal.");
             }
             out.add(entry);
         }
         return out;
-    }
-
-    /**
-     * A switch: set with no value ({@code -Dmojoio.continue}, which Maven 3.9 reads as {@code true} and Maven 4 as
-     * nothing) or {@code true}; unset or {@code false}, off.
-     */
-    private static boolean flag(String option, String value) {
-        if (value == null || value.trim().equalsIgnoreCase("false")) {
-            return false;
-        }
-        if (!value.isBlank() && !value.trim().equalsIgnoreCase("true")) {
-            throw new Resolution.Refused("unknown-option", option + " is true or false.");
-        }
-        return true;
     }
 
     /** {@code groupId:artifactId:version=version}, comma-separated, keyed by {@code groupId:artifactId:version}. */
@@ -255,40 +199,9 @@ public record MojoIoConfig(List<Path> describe, Resolve resolve, Set<String> onl
         };
     }
 
-    /**
-     * {@code coordinate=path}, comma-separated, keyed by the coordinate as {@link HandedArtifacts} matches it:
-     * the extension {@code jar} and the classifier empty where none is written.
-     */
-    static Map<String, Path> artifacts(Path base, String list) {
-        Map<String, Path> out = new LinkedHashMap<>();
-        for (String entry : list(list)) {
-            int at = entry.indexOf('=');
-            String[] parts = at < 0 ? new String[0] : entry.substring(0, at).split(":", -1);
-            if (parts.length < 3 || parts.length > 5 || Arrays.stream(parts).anyMatch(String::isBlank)
-                    || at == entry.length() - 1) {
-                throw new Resolution.Refused("unknown-option", "mojoio.artifacts names an artifact by what is no "
-                        + "groupId:artifactId:version[:extension[:classifier]]=path.");
-            }
-            String extension = parts.length > 3 ? parts[3] : "jar";
-            String classifier = parts.length > 4 ? parts[4] : "";
-            out.put(HandedArtifacts.key(parts[0], parts[1], extension, classifier, parts[2]),
-                    base.resolve(entry.substring(at + 1).trim()).toAbsolutePath().normalize());
-        }
-        return out;
-    }
-
     private static List<String> list(String value) {
         return Arrays.stream(value.split("\\s*,\\s*")).map(String::trim).filter(x -> !x.isBlank())
                 .collect(Collectors.toList());
-    }
-
-    private static Path path(Path base, String file) {
-        return file == null ? null : base.resolve(file).toAbsolutePath().normalize();
-    }
-
-    private static String raw(Properties user, Properties system, String name) {
-        String v = user.getProperty(name);
-        return v != null ? v : system.getProperty(name);
     }
 
     private static String get(Properties user, Properties system, String name, String def) {

@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>com.example.flatten</groupId>
+    <artifactId>flatten-pom</artifactId>
+    <version>${revision}</version>
+  </parent>
+  <artifactId>app</artifactId>
+
+  <dependencies>
+    <!-- The jar lib attaches, not its main one. -->
+    <dependency>
+      <groupId>com.example.flatten</groupId>
+      <artifactId>lib</artifactId>
+      <version>${project.version}</version>
+      <classifier>client</classifier>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <plugins>
+      <plugin>
+        <!-- lib's POM as the reactor gives it: its POM file. -->
+        <artifactId>maven-dependency-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>lib-pom</id>
+            <phase>generate-resources</phase>
+            <goals>
+              <goal>copy</goal>
+            </goals>
+            <configuration>
+              <artifactItems>
+                <artifactItem>
+                  <groupId>com.example.flatten</groupId>
+                  <artifactId>lib</artifactId>
+                  <version>${project.version}</version>
+                  <type>pom</type>
+                </artifactItem>
+              </artifactItems>
+              <outputDirectory>${project.build.directory}/upstream</outputDirectory>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
+        <!-- lib shaded in: the dependency-reduced POM is written from the original model, the flattened one. -->
+        <artifactId>maven-shade-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>shade</id>
+            <phase>package</phase>
+            <goals>
+              <goal>shade</goal>
+            </goals>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
+  </build>
+</project>

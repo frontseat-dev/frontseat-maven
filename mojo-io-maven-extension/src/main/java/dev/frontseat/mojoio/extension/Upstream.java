@@ -74,51 +74,6 @@ final class Upstream {
         }
     }
 
-    /**
-     * The reactor projects other than {@code project} an execution's configuration names, as a dependency's facts
-     * ({@code type}, {@code classifier}): by {@code groupId} and {@code artifactId} elements side by side (the
-     * dependency plugin's {@code artifactItems}), or by one value {@code groupId:artifactId[:version[:…]]} of an
-     * element named {@code artifact}; with no version, or the one the reactor builds. What such an execution reads
-     * of it is taken to be the file it packaged. A name in a list of what to leave out is taken as one too, which
-     * may stop more than is needed and never less.
-     */
-    static Map<String, Map<String, Object>> configured(MojoExecution m, MavenProject project,
-                                                       Map<String, MavenProject> reactor) {
-        Map<String, Map<String, Object>> found = new java.util.LinkedHashMap<>();
-        configured(m.getConfiguration(), reactor, found);
-        found.remove(project.getGroupId() + ":" + project.getArtifactId());
-        return found;
-    }
-
-    private static void configured(Object configuration, Map<String, MavenProject> reactor,
-                                   Map<String, Map<String, Object>> found) {
-        if (!(configuration instanceof Xpp3Dom node)) {
-            return;
-        }
-        String g = value(node, "groupId");
-        String a = value(node, "artifactId");
-        if (g != null && a != null && Model.built(reactor.get(g + ":" + a), value(node, "version"))) {
-            put(found, g + ":" + a, value(node, "type"), value(node, "classifier"));
-        }
-        if ("artifact".equals(node.getName()) && node.getChildCount() == 0 && node.getValue() != null) {
-            // groupId:artifactId[:version[:packaging[:classifier]]], as the dependency plugin reads it.
-            String[] parts = node.getValue().trim().split(":");
-            if (parts.length >= 2 && Model.built(reactor.get(parts[0] + ":" + parts[1]), parts.length > 2 ? parts[2] : null)) {
-                put(found, parts[0] + ":" + parts[1], parts.length > 3 ? parts[3] : null, parts.length > 4 ? parts[4] : null);
-            }
-        }
-        for (Xpp3Dom child : node.getChildren()) {
-            configured(child, reactor, found);
-        }
-    }
-
-    private static void put(Map<String, Map<String, Object>> found, String id, String type, String classifier) {
-        Map<String, Object> dependency = new java.util.HashMap<>();
-        dependency.put("type", type == null ? "jar" : type);
-        dependency.put("classifier", classifier);
-        found.putIfAbsent(id, dependency);
-    }
-
     /** Dependency types whose artifact Maven can take from the upstream project's classes directory. */
     private static final Set<String> RESOLVABLE_WHEN_READY = Set.of("jar", "pom", "bundle", "maven-plugin", "ejb");
 

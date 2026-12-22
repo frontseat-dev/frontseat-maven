@@ -95,9 +95,8 @@ It is `null` where the packaging binds nothing to `package`, where that executio
 classifier (what it writes is attached, and is no main artifact), or where one of those parameters
 is written as an expression the model leaves to the plugin (`${…}`).
 
-The prediction is checked when the project is built: told where a tool expects the main artifact
-(`mojoio.artifact.expect`), a run says by name where Maven made it elsewhere, or made none. It fails
-nothing. A release (`mojoio.release.artifact`) copies the file Maven made, wherever it is.
+The file Maven made is said by the build: the execution that sets the main artifact records it in
+its state (`artifactFile`, [state format](state-format.md)).
 
 Not followed: a path that only a parameter's default property makes (a property the plugin's
 descriptor names as the default of `outputDirectory`, say). Reading it would need the descriptor.

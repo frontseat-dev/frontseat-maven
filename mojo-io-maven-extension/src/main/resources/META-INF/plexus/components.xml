@@ -1,0 +1,39 @@
+<!--
+  The components Maven takes from this extension. They are listed here instead of in a generated
+  META-INF/sisu/javax.inject.Named, as Maven 3.9.5 and older cannot read the Java 17 classes of such an index
+  and ignore them without a word. A new component has to be added here.
+-->
+<component-set>
+  <components>
+    <component>
+      <role>org.apache.maven.lifecycle.internal.builder.Builder</role>
+      <role-hint>mojoio-describe</role-hint>
+      <implementation>dev.frontseat.mojoio.extension.Describe</implementation>
+    </component>
+    <component>
+      <role>org.apache.maven.eventspy.EventSpy</role>
+      <role-hint>mojo-io-fetch</role-hint>
+      <implementation>dev.frontseat.mojoio.extension.FetchSession</implementation>
+    </component>
+    <component>
+      <role>org.apache.maven.model.building.ModelProcessor</role>
+      <role-hint>mojo-io</role-hint>
+      <implementation>dev.frontseat.mojoio.extension.MappedPoms</implementation>
+    </component>
+    <component>
+      <role>org.apache.maven.plugin.MojosExecutionStrategy</role>
+      <role-hint>mojo-io</role-hint>
+      <implementation>dev.frontseat.mojoio.extension.MojoIoExecutionStrategy</implementation>
+    </component>
+    <component>
+      <role>org.apache.maven.AbstractMavenLifecycleParticipant</role>
+      <role-hint>mojo-io</role-hint>
+      <implementation>dev.frontseat.mojoio.extension.MojoIoLifecycleParticipant</implementation>
+    </component>
+    <component>
+      <role>org.apache.maven.execution.MojoExecutionListener</role>
+      <role-hint>mojo-io</role-hint>
+      <implementation>dev.frontseat.mojoio.extension.TestReport</implementation>
+    </component>
+  </components>
+</component-set>

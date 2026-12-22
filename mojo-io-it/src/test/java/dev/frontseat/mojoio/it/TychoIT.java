@@ -1,12 +1,16 @@
 package dev.frontseat.mojoio.it;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -17,6 +21,20 @@ class TychoIT {
 
     private static final String PROJECT = "tycho-mirror";
 
+    private static Path fetched;
+
+    /** The repository a fetch of the reactor left, fetched once for the tests that build from it offline. */
+    private static synchronized Path fetched() {
+        if (fetched == null) {
+            MavenBuild online = MavenBuild.checkout(PROJECT, "tycho", "online");
+            Path repository = online.emptyRepository();
+            online.run("validate", "-b", "mojoio-describe", "-Dmojoio.resolve=build", "-Dmojoio.describe=model.json",
+                    "-Dmaven.repo.local=" + repository);
+            fetched = repository;
+        }
+        return fetched;
+    }
+
     /**
      * A reactor of a target definition, a bundle, a test plug-in tycho-surefire runs in OSGi, a feature and
      * an update site, fetched once online, is built offline from what the fetch left: its test runs in the
@@ -25,10 +43,7 @@ class TychoIT {
     @Test
     void aTychoReactorFetchedOnlineIsBuiltOffline() throws Exception {
         assumeFalse(MavenBuild.daemon(), "mvnd refuses a fetch of Tycho's: see aTychoReactorIsRefusedInMvndsDaemon");
-        MavenBuild online = MavenBuild.checkout(PROJECT, "tycho", "online");
-        Path repository = online.emptyRepository();
-        online.run("validate", "-b", "mojoio-describe", "-Dmojoio.resolve=build", "-Dmojoio.describe=model.json",
-                "-Dmaven.repo.local=" + repository);
+        Path repository = fetched();
 
         MavenBuild offline = MavenBuild.checkout(PROJECT, "tycho", "offline");
         MavenBuild.Result built = offline.run("-o", "verify", "-Dmojoio.testReport=tests.json", "-Declipse.p2.mirrors=false",
@@ -37,6 +52,45 @@ class TychoIT {
         var report = Files.readString(offline.dir().resolve("tests.json"));
         assertTrue(report.contains("\"executed\": 1") && report.contains("\"complete\": true"), report);
         assertTrue(Files.isDirectory(offline.dir().resolve("hello.site/target/repository/plugins")), built.log());
+    }
+
+    /**
+     * The same reactor built project by project, each in a run of its own over what the runs before it left
+     * ({@code mojoio.only}): the state of the bundle is replayed for the test plug-in, the feature and the
+     * site built on it. What Tycho keeps of a project in its context is no text, is not recorded, and leaves
+     * the state that is recorded replayable.
+     *
+     * <p>The aggregator is not named among the projects of a run: {@code -am} takes it as their parent, and
+     * Maven 4 takes with an aggregator named every module of it, the site among them, which Tycho resolves
+     * before the feature it is made of is built.
+     */
+    @Test
+    void aTychoReactorIsBuiltProjectByProjectOffline() throws Exception {
+        assumeFalse(MavenBuild.daemon(), "mvnd refuses a fetch of Tycho's: see aTychoReactorIsRefusedInMvndsDaemon");
+        String[] offline = {"-o", "-Declipse.p2.mirrors=false", "-Dmaven.repo.local=" + fetched()};
+        MavenBuild build = MavenBuild.checkout(PROJECT, "tycho", "tasks");
+        JsonNode model = ModelFile.describe(build, offline);
+        String aggregator = "com.example.mirror:parent";
+        StringBuilder log = new StringBuilder();
+        for (JsonNode project : model.get("projects")) {
+            String id = project.get("id").asText();
+            if (id.equals(aggregator)) {
+                continue;
+            }
+            List<String> selected = new ArrayList<>(List.of(id));
+            project.get("upstream").forEach(upstream -> {
+                if (!upstream.get("id").asText().equals(aggregator)) {
+                    selected.add(upstream.get("id").asText());
+                }
+            });
+            List<String> run = new ArrayList<>(List.of(offline));
+            run.addAll(List.of("-pl", String.join(",", selected), "-am", "-Dmojoio.only=" + id, "verify"));
+            log.append(build.run(run.toArray(String[]::new)).log());
+        }
+        assertFalse(log.toString().contains("[mojo-io] INCOMPLETE"), log.toString());
+        assertFalse(log.toString().contains("[mojo-io] cannot replay"), log.toString());
+        assertTrue(log.toString().contains("Tests run: 1, Failures: 0"), log.toString());
+        assertTrue(Files.isDirectory(build.dir().resolve("hello.site/target/repository/plugins")), log.toString());
     }
 
     /**
