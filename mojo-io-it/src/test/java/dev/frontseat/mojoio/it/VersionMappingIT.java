@@ -14,6 +14,7 @@ import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.jar.JarFile;
 import java.util.stream.Stream;
 import javax.xml.parsers.DocumentBuilderFactory;
@@ -40,6 +41,48 @@ class VersionMappingIT {
     private static Path installed(Path repository, String groupPath, String artifactId, String version) {
         return repository.resolve(groupPath).resolve(artifactId).resolve(version)
                 .resolve(artifactId + "-" + version + (maven4() ? "-build" : "") + ".pom");
+    }
+
+    @Test
+    void aReleaseCopiesTheMappedPomBeforeSessionCleanup() throws IOException {
+        MavenBuild build = MavenBuild.checkout("basic-multimodule", "version-mapping", "release-files");
+        Path lib = build.dir().resolve("lib-core");
+        String source = Files.readString(lib.resolve("pom.xml"));
+        build.run("package", "-DskipTests", "-pl", "lib-core", "-am", "-Dmojoio.only=com.example.samples:lib-core",
+                "-Dmojoio.versions=.=1.4.0", "-Dmojoio.release.version=1.4.0",
+                "-Dmojoio.release.pom=released/lib-core.pom", "-Dmojoio.release.artifact=released/lib-core.jar");
+        String pom = Files.readString(build.dir().resolve("released/lib-core.pom"));
+        assertTrue(pom.contains("<version>1.4.0</version>"), pom);
+        assertFalse(pom.contains("<version>1.0.0-SNAPSHOT</version>"), pom);
+        assertTrue(Files.isRegularFile(build.dir().resolve("released/lib-core.jar")));
+        assertEquals(source, Files.readString(lib.resolve("pom.xml")));
+        assertFalse(Files.exists(lib.resolve(".mojo-io-pom.xml")));
+    }
+
+    /**
+     * Resource filtering runs before the split. Both invocations need the same mapping, since packaging
+     * replays compilation and carries the filtered file into the jar. A literal matching the old version stays.
+     */
+    @Test
+    void aSplitBuildFiltersResourcesAtTheMappedVersion() throws IOException {
+        MavenBuild build = MavenBuild.checkout("basic-multimodule", "version-mapping", "split");
+        String mapping = "-Dmojoio.versions=.=1.4.0";
+        String only = "-Dmojoio.only=com.example.samples:lib-core";
+        Path lib = build.dir().resolve("lib-core");
+        Path resource = lib.resolve("src/main/resources/greeting.properties");
+        Files.writeString(resource, Files.readString(resource) + "\nprotocol=1.0.0-SNAPSHOT\n");
+
+        build.run("-pl", "lib-core", "-am", only, mapping, "process-classes");
+        MavenBuild.Result packaged = build.run("-pl", "lib-core", "-am", only, mapping,
+                "-Dmojoio.from=generate-test-sources", "-DskipTests", "package");
+        assertTrue(packaged.log().contains("FROM  maven-compiler-plugin:compile@default-compile"), packaged.log());
+        try (JarFile jar = new JarFile(lib.resolve("target/lib-core-1.4.0.jar").toFile());
+                InputStream in = jar.getInputStream(jar.getJarEntry("greeting.properties"))) {
+            Properties values = new Properties();
+            values.load(in);
+            assertEquals("1.4.0", values.getProperty("version"));
+            assertEquals("1.0.0-SNAPSHOT", values.getProperty("protocol"));
+        }
     }
 
     /**
